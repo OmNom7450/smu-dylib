@@ -149,11 +149,39 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     // (preferred, country_code). Для этой игры не проверено.
     NSString *lp = path.lowercaseString;
     if ([lp hasSuffix:@"/datacenters"]) {
-        SMULog(@"   -> eve datacenters");
-        return SMUJSONResponse(@[@{@"name": @"smu",
-                                   @"status": @"active",
-                                   @"preferred": @YES,
-                                   @"country_code": @"US"}]);
+        // Формат ответа для этой версии клиента неизвестен, поэтому варианты перебираются: при каждом
+        // новом запросе (т.е. запуске игры) отдаётся следующий вариант. Номер пишется в лог.
+        // Зафиксировать вариант: "datacenters_variant": N в smu_mock.json.
+        NSString *cc = @"US";
+        for (NSString *kv in [(query ?: @"") componentsSeparatedByString:@"&"]) {
+            if ([kv hasPrefix:@"country="] && kv.length > 8) cc = [kv substringFromIndex:8];
+        }
+        NSDictionary *e1 = @{@"name": @"smu", @"status": @"active", @"preferred": @YES, @"country_code": @"US"};
+        NSArray *variants = @[
+            @[e1],
+            @{@"datacenters": @[e1]},
+            @[@{@"name": @"smu", @"status": @"ACTIVE", @"preferred": @YES, @"country_code": cc}],
+            @[@{@"name": @"smu", @"status": @"active", @"preferred": @YES, @"country_code": @"US",
+                @"id": @"smu", @"region": @"us", @"url": @"https://eve.gameloft.com"}],
+            @[@"smu"],
+            @{@"smu": @{@"status": @"active", @"preferred": @YES, @"country_code": @"US"}},
+            @[@{@"name": @"smu", @"status": @1, @"preferred": @1, @"country_code": @"US"}],
+        ];
+        NSUInteger idx = 0;
+        id fixed = SMUConfig()[@"datacenters_variant"];
+        if ([fixed isKindOfClass:[NSNumber class]]) {
+            idx = [fixed unsignedIntegerValue] % variants.count;
+        } else {
+            NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+            NSString *vp = dirs.count ? [dirs[0] stringByAppendingPathComponent:@"smu_dc_variant.txt"] : nil;
+            NSInteger n = vp ? [[NSString stringWithContentsOfFile:vp encoding:NSUTF8StringEncoding error:nil] integerValue] : 0;
+            idx = (NSUInteger)n % variants.count;
+            if (vp) [[NSString stringWithFormat:@"%ld", (long)(n + 1)] writeToFile:vp atomically:YES
+                                                                          encoding:NSUTF8StringEncoding error:nil];
+        }
+        SMULog(@"   -> eve datacenters VARIANT %lu of %lu (country=%@)", (unsigned long)idx,
+               (unsigned long)variants.count, cc);
+        return SMUJSONResponse(variants[idx]);
     }
     if ([lp containsString:@"/datacenters/"] && [lp hasSuffix:@"/urls"]) {
         SMULog(@"   -> eve datacenters/urls");

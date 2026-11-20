@@ -31,6 +31,8 @@ static BOOL smu_interesting(const char *s) {
 
 static void smu_record(const char *src, const char *msg) {
     if (!msg) return;
+    // шум интерфейсного движка (Flash/Scaleform), к сети отношения не имеет
+    if (strstr(msg, "call_method()") || strstr(msg, "Charmap") || strstr(msg, "Encoding:")) return;
     int n = atomic_fetch_add(&gCount, 1);
     if (n >= SMU_MAX_GAME_LINES) return;
     if (n >= SMU_UNFILTERED_FIRST && !smu_interesting(msg)) return;
