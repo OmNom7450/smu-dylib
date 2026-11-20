@@ -1,0 +1,95 @@
+#import "SMUCommon.h"
+
+static NSDictionary *gCfg;
+static NSArray<NSString *> *gHosts;
+static uint16_t gHttpPort;
+static uint16_t gTlsPort;
+static dispatch_queue_t gLogQueue;
+
+NSString *SMUResourcePath(NSString *fileName) {
+    NSBundle *b = [NSBundle mainBundle];
+    NSString *name = fileName.stringByDeletingPathExtension;
+    NSString *ext = fileName.pathExtension;
+    NSString *p = [b pathForResource:name ofType:ext];
+    if (!p) p = [b pathForResource:name ofType:ext inDirectory:@"smu_server"];
+    return p;
+}
+
+void SMULog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSLog(@"[SMULocalMock] %@", msg);
+
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gLogQueue = dispatch_queue_create("smu.log", DISPATCH_QUEUE_SERIAL);
+    });
+    dispatch_async(gLogQueue, ^{
+        @autoreleasepool {
+            NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+            if (dirs.count == 0) return;
+            NSString *path = [dirs[0] stringByAppendingPathComponent:@"smu_mock.log"];
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSDictionary *attr = [fm attributesOfItemAtPath:path error:nil];
+            if ([attr fileSize] > 2 * 1024 * 1024) [fm removeItemAtPath:path error:nil];
+            if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
+            NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:path];
+            if (!h) return;
+            [h seekToEndOfFile];
+            NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], msg];
+            [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+            [h closeFile];
+        }
+    });
+}
+
+void SMULoadConfig(void) {
+    NSDictionary *d = nil;
+    NSString *p = SMUResourcePath(@"smu_mock.json");
+    if (p) {
+        NSData *x = [NSData dataWithContentsOfFile:p];
+        if (x) {
+            id o = [NSJSONSerialization JSONObjectWithData:x options:0 error:nil];
+            if ([o isKindOfClass:[NSDictionary class]]) d = o;
+        }
+    }
+    gCfg = d ?: @{};
+
+    NSMutableArray *hosts = [NSMutableArray arrayWithObject:@"gameloft.com"];
+    id extra = gCfg[@"hosts"];
+    if ([extra isKindOfClass:[NSArray class]]) {
+        for (id h in extra) {
+            if ([h isKindOfClass:[NSString class]] && [(NSString *)h length]) {
+                [hosts addObject:[(NSString *)h lowercaseString]];
+            }
+        }
+    }
+    gHosts = hosts;
+}
+
+NSDictionary *SMUConfig(void) { return gCfg ?: @{}; }
+
+uint16_t SMUHttpPort(void) { return gHttpPort; }
+uint16_t SMUTlsPort(void) { return gTlsPort; }
+void SMUSetPorts(uint16_t http, uint16_t tls) { gHttpPort = http; gTlsPort = tls; }
+
+BOOL SMUHostIsRedirected(NSString *host) {
+    if (host.length == 0) return NO;
+    NSString *h = host.lowercaseString;
+    for (NSString *s in gHosts) {
+        if ([h isEqualToString:s] || [h hasSuffix:[@"." stringByAppendingString:s]]) return YES;
+    }
+    return NO;
+}
+
+BOOL SMUHostIsRedirectedC(const char *host) {
+    if (!host || !*host) return NO;
+    return SMUHostIsRedirected([NSString stringWithUTF8String:host]);
+}
+
+BOOL SMUHostIsLoopback(NSString *host) {
+    NSString *h = host.lowercaseString;
+    return [h isEqualToString:@"127.0.0.1"] || [h isEqualToString:@"localhost"] || [h isEqualToString:@"::1"];
+}

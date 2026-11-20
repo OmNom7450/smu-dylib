@@ -1,0 +1,168 @@
+#import "SMURouter.h"
+#import "SMUCommon.h"
+
+@implementation SMUResponse
+@end
+
+static NSString *SMUContentTypeForFile(NSString *file) {
+    NSString *ext = file.pathExtension.lowercaseString;
+    if ([ext isEqualToString:@"json"]) return @"application/json; charset=utf-8";
+    if ([ext isEqualToString:@"txt"])  return @"text/plain; charset=utf-8";
+    return @"application/octet-stream";
+}
+
+static NSArray<NSString *> *SMUKnownFiles(void) {
+    return @[@"start.json", @"special_missions.json", @"shop_catalog.json", @"events.json",
+             @"levels_2099_1.dat", @"levels_2099_2.dat", @"levels_2099_3.dat", @"levels_symbiote.dat",
+             @"strings_2099.dat", @"strings_symbiote.dat"];
+}
+
+// JSON-файлы маленькие — кэшируем. .dat (по 6 МБ) читаем через mmap.
+static NSData *SMULoadResource(NSString *file) {
+    static NSMutableDictionary *cache;
+    static dispatch_once_t once;
+    static dispatch_queue_t q;
+    dispatch_once(&once, ^{
+        cache = [NSMutableDictionary dictionary];
+        q = dispatch_queue_create("smu.router.cache", DISPATCH_QUEUE_SERIAL);
+    });
+    __block NSData *d = nil;
+    dispatch_sync(q, ^{
+        d = cache[file];
+        if (d) return;
+        NSString *p = SMUResourcePath(file);
+        if (!p) return;
+        d = [NSData dataWithContentsOfFile:p options:NSDataReadingMappedIfSafe error:nil];
+        if (d) cache[file] = d;
+    });
+    return d;
+}
+
+static SMUResponse *SMUMakeResponse(NSInteger status, NSString *ct, NSData *body) {
+    SMUResponse *r = [SMUResponse new];
+    r.status = status;
+    r.contentType = ct;
+    r.body = body ?: [NSData data];
+    return r;
+}
+
+static SMUResponse *SMUFileResponse(NSString *file) {
+    NSData *d = SMULoadResource(file);
+    if (!d) {
+        SMULog(@"resource missing in bundle: %@", file);
+        return nil;
+    }
+    return SMUMakeResponse(200, SMUContentTypeForFile(file), d);
+}
+
+static SMUResponse *SMUJSONResponse(NSDictionary *obj) {
+    NSData *d = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
+    return SMUMakeResponse(200, @"application/json; charset=utf-8", d);
+}
+
+// Заглушка для проверки соединения / профиля (GenericXPlayer_v1.php и любые непонятные запросы).
+// ВНИМАНИЕ: реальный формат ответа оригинального сервера мне неизвестен, это предположение.
+// Поля можно переопределить через "stub" в smu_mock.json.
+static SMUResponse *SMUStubResponse(BOOL withProfile) {
+    long long now = (long long)[[NSDate date] timeIntervalSince1970];
+    NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"result": @"ok",
+        @"status": @0,
+        @"error": @0,
+        @"server_time": @(now),
+        @"time": @(now),
+        @"message": @"SMULocalMock offline stub",
+    }];
+    if (withProfile) {
+        NSData *sd = SMULoadResource(@"start.json");
+        if (sd) {
+            id prof = [NSJSONSerialization JSONObjectWithData:sd options:0 error:nil];
+            if (prof) o[@"profile"] = prof;
+        }
+    }
+    id override = SMUConfig()[@"stub"];
+    if ([override isKindOfClass:[NSDictionary class]]) [o addEntriesFromDictionary:override];
+    return SMUJSONResponse(o);
+}
+
+@implementation SMURouter
+
++ (SMUResponse *)responseForMethod:(NSString *)method
+                              path:(NSString *)path
+                             query:(NSString *)query
+                              body:(NSData *)body {
+    NSString *lastRaw = path.lastPathComponent ?: @"";
+    NSString *last = lastRaw.lowercaseString;
+    NSString *bodyStr = @"";
+    if (body.length && body.length < 4096) {
+        bodyStr = [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding] ?: @"";
+    }
+    // Строка для поиска ключевых слов: путь + query (+ короткое текстовое тело POST).
+    NSString *hay = [[NSString stringWithFormat:@"%@?%@ %@", path, query ?: @"", bodyStr] lowercaseString];
+
+    SMULog(@"%@ %@%@%@ (%lu B body)", method, path, query.length ? @"?" : @"", query ?: @"",
+           (unsigned long)body.length);
+
+    if ([path isEqualToString:@"/__smu/ping"]) {
+        return SMUJSONResponse(@{@"pong": @YES});
+    }
+
+    // 1. Пользовательские правила из smu_mock.json: {"routes":[{"match":"substr","file":"x.json"}]}
+    id routes = SMUConfig()[@"routes"];
+    if ([routes isKindOfClass:[NSArray class]]) {
+        for (id rule in routes) {
+            if (![rule isKindOfClass:[NSDictionary class]]) continue;
+            NSString *m = rule[@"match"], *f = rule[@"file"];
+            if ([m isKindOfClass:[NSString class]] && [f isKindOfClass:[NSString class]] &&
+                m.length && [hay containsString:m.lowercaseString]) {
+                SMUResponse *r = SMUFileResponse(f);
+                if (r) return r;
+            }
+        }
+    }
+
+    // 2. Точное имя файла в пути (с расширением или без): /xxx/levels_2099_1.dat
+    NSString *lastNoExt = last.stringByDeletingPathExtension;
+    for (NSString *f in SMUKnownFiles()) {
+        if ([last isEqualToString:f] || [lastNoExt isEqualToString:f.stringByDeletingPathExtension]) {
+            SMUResponse *r = SMUFileResponse(f);
+            if (r) return r;
+        }
+    }
+
+    // 3. Ключевые слова.
+    NSString *file = nil;
+    if ([hay containsString:@"special"] || [hay containsString:@"mission"]) {
+        file = @"special_missions.json";
+    } else if ([hay containsString:@"shop"] || [hay containsString:@"catalog"] ||
+               [hay containsString:@"store"] || [hay containsString:@"price"]) {
+        file = @"shop_catalog.json";
+    } else if ([hay containsString:@"event"]) {
+        file = @"events.json";
+    } else if ([hay containsString:@"string"] || [hay containsString:@"locali"]) {
+        file = [hay containsString:@"symbiote"] ? @"strings_symbiote.dat" : @"strings_2099.dat";
+    } else if ([hay containsString:@"level"]) {
+        if ([hay containsString:@"symbiote"])      file = @"levels_symbiote.dat";
+        else if ([hay containsString:@"2099_2"])   file = @"levels_2099_2.dat";
+        else if ([hay containsString:@"2099_3"])   file = @"levels_2099_3.dat";
+        else                                       file = @"levels_2099_1.dat";
+    } else if ([last containsString:@"start"]) {
+        file = @"start.json";
+    }
+    if (file) {
+        SMUResponse *r = SMUFileResponse(file);
+        if (r) return r;
+    }
+
+    // 4. GenericXPlayer / профиль: заглушка + профиль из start.json.
+    if ([hay containsString:@"genericxplayer"] || [hay containsString:@"profile"] ||
+        [hay containsString:@"player"] || [hay containsString:@"start"]) {
+        return SMUStubResponse(YES);
+    }
+
+    // 5. Всё остальное — "ok"-заглушка, чтобы клиент не зависал. Запрос попадёт в лог.
+    SMULog(@"UNMAPPED request -> generic stub: %@", path);
+    return SMUStubResponse(NO);
+}
+
+@end

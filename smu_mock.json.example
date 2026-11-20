@@ -1,0 +1,9 @@
+{
+  "port": 8080,
+  "hosts": ["gameloft.com"],
+  "routes": [
+    { "match": "some_real_path_from_log", "file": "events.json" }
+  ],
+  "stub": {},
+  "p12_password": null
+}

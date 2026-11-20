@@ -1,0 +1,217 @@
+#import "SMUHooks.h"
+#import "SMUCommon.h"
+#import <objc/runtime.h>
+#import <Security/Security.h>
+#include <netdb.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <string.h>
+
+static NSString *const kSMUHandledKey = @"SMUHandled";
+
+#pragma mark - Delegate внутренней сессии (доверие только к loopback)
+
+@interface SMUInternalSessionDelegate : NSObject <NSURLSessionDelegate>
+@end
+
+@implementation SMUInternalSessionDelegate
+- (void)URLSession:(NSURLSession *)session
+    didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+      completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completionHandler {
+    NSURLProtectionSpace *ps = challenge.protectionSpace;
+    // Принимаем самоподписанный сертификат ТОЛЬКО от собственного локального сервера.
+    // Любой другой хост проходит стандартную проверку системы.
+    if ([ps.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust] &&
+        ps.serverTrust && SMUHostIsLoopback(ps.host)) {
+        completionHandler(NSURLSessionAuthChallengeUseCredential,
+                          [NSURLCredential credentialForTrust:ps.serverTrust]);
+        return;
+    }
+    completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+}
+@end
+
+#pragma mark - NSURLProtocol
+
+@implementation SMUURLProtocol {
+    NSURLSessionDataTask *_task;
+}
+
++ (NSURLSession *)internalSession {
+    static NSURLSession *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.protocolClasses = @[];  // чтобы не зациклиться на самом себе
+        cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+        cfg.timeoutIntervalForRequest = 60;
+        cfg.connectionProxyDictionary = @{};  // без системного прокси: локальный сервер всегда напрямую
+        s = [NSURLSession sessionWithConfiguration:cfg
+                                          delegate:[SMUInternalSessionDelegate new]
+                                     delegateQueue:nil];
+    });
+    return s;
+}
+
++ (BOOL)canInitWithRequest:(NSURLRequest *)request {
+    NSURL *u = request.URL;
+    NSString *scheme = u.scheme.lowercaseString;
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) return NO;
+    if ([NSURLProtocol propertyForKey:kSMUHandledKey inRequest:request]) return NO;
+    if (SMUHttpPort() == 0) return NO;
+    return SMUHostIsRedirected(u.host);
+}
+
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
+
+- (void)startLoading {
+    NSURL *orig = self.request.URL;
+    NSURLComponents *c = [NSURLComponents componentsWithURL:orig resolvingAgainstBaseURL:NO];
+    c.scheme = @"http";
+    c.host = @"127.0.0.1";
+    c.port = @(SMUHttpPort());
+
+    NSMutableURLRequest *r = [self.request mutableCopy];
+    r.URL = c.URL;
+    if (!r.HTTPBody && self.request.HTTPBodyStream) {
+        NSInputStream *in = self.request.HTTPBodyStream;
+        NSMutableData *data = [NSMutableData data];
+        uint8_t buf[8192];
+        [in open];
+        for (;;) {
+            NSInteger n = [in read:buf maxLength:sizeof buf];
+            if (n <= 0) break;
+            [data appendBytes:buf length:(NSUInteger)n];
+        }
+        [in close];
+        r.HTTPBodyStream = nil;
+        r.HTTPBody = data;
+    }
+    if (orig.host) [r setValue:orig.host forHTTPHeaderField:@"Host"];
+    [NSURLProtocol setProperty:@YES forKey:kSMUHandledKey inRequest:r];
+
+    __weak typeof(self) weakSelf = self;
+    _task = [[SMUURLProtocol internalSession] dataTaskWithRequest:r
+                                                completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        SMUURLProtocol *me = weakSelf;
+        if (!me) return;
+        id<NSURLProtocolClient> client = me.client;
+        if (err || ![resp isKindOfClass:[NSHTTPURLResponse class]]) {
+            [client URLProtocol:me didFailWithError:err ?: [NSError errorWithDomain:NSURLErrorDomain
+                                                                               code:NSURLErrorBadServerResponse
+                                                                           userInfo:nil]];
+            return;
+        }
+        NSHTTPURLResponse *h = (NSHTTPURLResponse *)resp;
+        NSHTTPURLResponse *out = [[NSHTTPURLResponse alloc] initWithURL:orig
+                                                             statusCode:h.statusCode
+                                                            HTTPVersion:@"HTTP/1.1"
+                                                           headerFields:h.allHeaderFields];
+        [client URLProtocol:me didReceiveResponse:out cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        if (data.length) [client URLProtocol:me didLoadData:data];
+        [client URLProtocolDidFinishLoading:me];
+    }];
+    [_task resume];
+}
+
+- (void)stopLoading {
+    [_task cancel];
+    _task = nil;
+}
+
+@end
+
+#pragma mark - Swizzling (NSURLSession / NSURLSessionConfiguration)
+
+static void SMUPrependProtocol(NSURLSessionConfiguration *cfg) {
+    NSArray *cur = cfg.protocolClasses;
+    if ([cur containsObject:[SMUURLProtocol class]]) return;
+    NSMutableArray *m = [NSMutableArray arrayWithObject:[SMUURLProtocol class]];
+    if (cur) [m addObjectsFromArray:cur];
+    cfg.protocolClasses = m;
+}
+
+static void SMUSwizzleConfigFactory(SEL sel) {
+    Class meta = object_getClass([NSURLSessionConfiguration class]);
+    Method m = class_getClassMethod([NSURLSessionConfiguration class], sel);
+    if (!m) return;
+    IMP orig = method_getImplementation(m);
+    IMP neu = imp_implementationWithBlock(^NSURLSessionConfiguration *(id self_) {
+        NSURLSessionConfiguration *c = ((NSURLSessionConfiguration * (*)(id, SEL))orig)(self_, sel);
+        SMUPrependProtocol(c);
+        return c;
+    });
+    class_replaceMethod(meta, sel, neu, method_getTypeEncoding(m));
+}
+
+static void SMUSwizzleSessionFactory(void) {
+    SEL sel = @selector(sessionWithConfiguration:delegate:delegateQueue:);
+    Class meta = object_getClass([NSURLSession class]);
+    Method m = class_getClassMethod([NSURLSession class], sel);
+    if (!m) return;
+    IMP orig = method_getImplementation(m);
+    IMP neu = imp_implementationWithBlock(^NSURLSession *(id self_, NSURLSessionConfiguration *cfg,
+                                                           id<NSURLSessionDelegate> del, NSOperationQueue *q) {
+        NSURLSessionConfiguration *copy = [cfg copy] ?: cfg;
+        if (copy.identifier == nil) SMUPrependProtocol(copy);  // background-сессии кастомные протоколы не поддерживают
+        return ((NSURLSession * (*)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *))orig)(
+            self_, sel, copy, del, q);
+    });
+    class_replaceMethod(meta, sel, neu, method_getTypeEncoding(m));
+}
+
+#pragma mark - dyld interpose (getaddrinfo / gethostbyname / connect)
+
+#define SMU_INTERPOSE(replacement, replacee)                                                      \
+    __attribute__((used)) static struct { const void *rep; const void *old; }                     \
+        _smu_interpose_##replacee __attribute__((section("__DATA,__interpose"))) = {              \
+            (const void *)(unsigned long)&replacement, (const void *)(unsigned long)&replacee }
+
+static int smu_getaddrinfo(const char *node, const char *service,
+                           const struct addrinfo *hints, struct addrinfo **res) {
+    if (node && SMUHttpPort() && SMUHostIsRedirectedC(node)) {
+        return getaddrinfo("127.0.0.1", service, hints, res);
+    }
+    return getaddrinfo(node, service, hints, res);
+}
+
+static struct hostent *smu_gethostbyname(const char *name) {
+    if (name && SMUHttpPort() && SMUHostIsRedirectedC(name)) {
+        return gethostbyname("127.0.0.1");
+    }
+    return gethostbyname(name);
+}
+
+// После подмены DNS клиент подключается к 127.0.0.1:80 / :443 — переводим на порты нашего сервера.
+static int smu_connect(int s, const struct sockaddr *addr, socklen_t len) {
+    if (addr && addr->sa_family == AF_INET && len >= sizeof(struct sockaddr_in)) {
+        struct sockaddr_in in;
+        memcpy(&in, addr, sizeof in);
+        if (in.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
+            uint16_t p = ntohs(in.sin_port);
+            uint16_t np = 0;
+            if (p == 80 && SMUHttpPort()) np = SMUHttpPort();
+            else if (p == 443 && SMUTlsPort()) np = SMUTlsPort();
+            if (np) {
+                in.sin_port = htons(np);
+                return connect(s, (const struct sockaddr *)&in, sizeof in);
+            }
+        }
+    }
+    return connect(s, addr, len);
+}
+
+SMU_INTERPOSE(smu_getaddrinfo, getaddrinfo);
+SMU_INTERPOSE(smu_gethostbyname, gethostbyname);
+SMU_INTERPOSE(smu_connect, connect);
+
+#pragma mark - Entry
+
+void SMUInstallHooks(void) {
+    [NSURLProtocol registerClass:[SMUURLProtocol class]];  // NSURLConnection + sharedSession
+    SMUSwizzleConfigFactory(@selector(defaultSessionConfiguration));
+    SMUSwizzleConfigFactory(@selector(ephemeralSessionConfiguration));
+    SMUSwizzleSessionFactory();
+    SMULog(@"hooks installed");
+}
