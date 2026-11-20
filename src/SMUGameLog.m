@@ -16,7 +16,7 @@
 
 static __thread int tInHook;          // защита от рекурсии (наш лог сам пишет через NSLog)
 static atomic_int gCount;             // всего записано строк
-#define SMU_MAX_GAME_LINES 3000
+#define SMU_MAX_GAME_LINES 8000
 #define SMU_UNFILTERED_FIRST 40       // первые N строк пишем без фильтра, чтобы видеть, что игра вообще говорит
 
 static BOOL smu_interesting(const char *s) {
@@ -32,10 +32,12 @@ static BOOL smu_interesting(const char *s) {
 static void smu_record(const char *src, const char *msg) {
     if (!msg) return;
     // шум интерфейсного движка (Flash/Scaleform), к сети отношения не имеет
-    if (strstr(msg, "call_method()") || strstr(msg, "Charmap") || strstr(msg, "Encoding:")) return;
+    if (strstr(msg, "call_method()") || strstr(msg, "Charmap") || strstr(msg, "Encoding:") ||
+        strstr(msg, "addDisplayObject") || strstr(msg, "no tag loader")) return;
     int n = atomic_fetch_add(&gCount, 1);
     if (n >= SMU_MAX_GAME_LINES) return;
-    if (n >= SMU_UNFILTERED_FIRST && !smu_interesting(msg)) return;
+    // Полный режим: пишем всё, что игра говорит (кроме шума выше), чтобы увидеть реакцию на нажатия кнопок.
+    (void)smu_interesting;
     char buf[480];
     snprintf(buf, sizeof buf, "%s", msg);
     size_t l = strlen(buf);
