@@ -6,6 +6,7 @@
     NSDictionary *_start;
     NSMutableDictionary *_inventory;
     NSMutableDictionary *_purchases;
+    NSMutableArray *_delivered;   // id уже доставленных писем из start.json
     NSString *_path;
 }
 
@@ -49,13 +50,15 @@
     _inventory = [NSMutableDictionary dictionaryWithDictionary:inv];
     NSDictionary *pur = [saved[@"purchases"] isKindOfClass:[NSDictionary class]] ? saved[@"purchases"] : @{};
     _purchases = [NSMutableDictionary dictionaryWithDictionary:pur];
+    NSArray *dl = [saved[@"mail_delivered"] isKindOfClass:[NSArray class]] ? saved[@"mail_delivered"] : @[];
+    _delivered = [NSMutableArray arrayWithArray:dl];
     SMULog(@"profile: %lu catalog items, inventory=%@", (unsigned long)_catalog.count, _inventory);
     [self save];
 }
 
 - (void)save {  // вызывать под @synchronized(self)
     if (!_path) return;
-    NSDictionary *d = @{@"inventory": _inventory, @"purchases": _purchases};
+    NSDictionary *d = @{@"inventory": _inventory, @"purchases": _purchases, @"mail_delivered": _delivered};
     NSData *data = [NSJSONSerialization dataWithJSONObject:d options:NSJSONWritingPrettyPrinted error:nil];
     [data writeToFile:_path atomically:YES];
 }
@@ -64,10 +67,24 @@
     @synchronized (self) { return [_inventory copy]; }
 }
 
-- (NSDictionary *)startDocument {
+- (NSDictionary *)startDocumentConsumingMail:(BOOL)consume {
     @synchronized (self) {
         NSMutableDictionary *m = [NSMutableDictionary dictionaryWithDictionary:_start];
         m[@"inventory"] = [_inventory copy];
+        NSMutableArray *mail = [NSMutableArray array];
+        BOOL changed = NO;
+        NSArray *all = [_start[@"_mail"] isKindOfClass:[NSArray class]] ? _start[@"_mail"] : @[];
+        for (id item in all) {
+            NSString *mid = [item isKindOfClass:[NSDictionary class]] ? item[@"id"] : nil;
+            if (![mid isKindOfClass:[NSString class]] || [_delivered containsObject:mid]) continue;
+            [mail addObject:item];
+            if (consume) { [_delivered addObject:mid]; changed = YES; }
+        }
+        m[@"_mail"] = mail;
+        if (changed) {
+            [self save];
+            SMULog(@"start.json: mail delivered once: %@", _delivered);
+        }
         return m;
     }
 }

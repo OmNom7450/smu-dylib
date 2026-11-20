@@ -10,7 +10,9 @@
 - (NSDictionary *)inventory;
 
 // start.json, в котором "inventory" заменён на актуальный баланс игрока.
-- (NSDictionary *)startDocument;
+// consumeMail:YES — письма из "_mail" отдаются ОДИН раз (id запоминается в профиле), дальше "_mail" пуст.
+// consumeMail:NO  — только показать ещё не доставленные письма, ничего не отмечая.
+- (NSDictionary *)startDocumentConsumingMail:(BOOL)consume;
 
 // Ищет в тексте (путь + query + тело) первый токен, совпадающий с ID из каталога. nil — не найдено.
 - (NSString *)catalogItemInText:(NSString *)text;

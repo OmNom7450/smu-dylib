@@ -52,7 +52,7 @@ static SMUResponse *SMUMakeResponse(NSInteger status, NSString *ct, NSData *body
 static SMUResponse *SMUFileResponse(NSString *file) {
     // start.json отдаём с актуальным балансом игрока (после покупок), а не с исходным.
     if ([file isEqualToString:@"start.json"] && SMULoadResource(file)) {
-        return SMUJSONResponse([[SMUProfile shared] startDocument]);
+        return SMUJSONResponse([[SMUProfile shared] startDocumentConsumingMail:YES]);
     }
     NSData *d = SMULoadResource(file);
     if (!d) {
@@ -81,7 +81,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         @"message": @"SMULocalMock offline stub",
     }];
     if (withProfile && SMULoadResource(@"start.json")) {
-        o[@"profile"] = [[SMUProfile shared] startDocument];
+        o[@"profile"] = [[SMUProfile shared] startDocumentConsumingMail:NO];
     }
     id override = SMUConfig()[@"stub"];
     if ([override isKindOfClass:[NSDictionary class]]) [o addEntriesFromDictionary:override];
