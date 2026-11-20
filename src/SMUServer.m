@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <errno.h>
+#include <string.h>
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"  // SecureTransport (iOS 13+ deprecated, but works)
 
@@ -190,6 +191,8 @@ static void SMUServeConnection(int fd, BOOL tls) {
             }
         }
 
+        int served = 0;
+        if (tls) SMULog(@"TLS handshake OK (fd=%d)", fd);
         NSMutableData *buf = [NSMutableData data];
         NSData *crlf2 = [NSData dataWithBytes:"\r\n\r\n" length:4];
         uint8_t tmp[16 * 1024];
@@ -200,7 +203,11 @@ static void SMUServeConnection(int fd, BOOL tls) {
             while ((hr = [buf rangeOfData:crlf2 options:0 range:NSMakeRange(0, buf.length)]).location == NSNotFound) {
                 if (buf.length > SMU_MAX_HEADER) goto done;
                 ssize_t n = SMUConnRead(&c, tmp, sizeof tmp);
-                if (n <= 0) goto done;
+                if (n <= 0) {
+                    SMULog(@"conn%s fd=%d closed while waiting for request: %s (served=%d)", tls ? "(TLS)" : "",
+                           fd, n == 0 ? "peer closed" : strerror(errno), served);
+                    goto done;
+                }
                 [buf appendBytes:tmp length:(NSUInteger)n];
             }
             NSString *head = [[NSString alloc] initWithData:[buf subdataWithRange:NSMakeRange(0, hr.location)]
@@ -279,7 +286,11 @@ static void SMUServeConnection(int fd, BOOL tls) {
             } else {
                 r = [SMURouter responseForMethod:method path:path query:query body:body];
             }
-            if (!SMURespond(&c, r.status, r.contentType, r.body, isHead, hdrs[@"range"], keepAlive)) goto done;
+            BOOL sent = SMURespond(&c, r.status, r.contentType, r.body, isHead, hdrs[@"range"], keepAlive);
+            served++;
+            SMULog(@"   <- %ld %@ %lu B sent=%@ keepAlive=%@", (long)r.status, r.contentType,
+                   (unsigned long)r.body.length, sent ? @"yes" : @"FAILED", keepAlive ? @"yes" : @"no");
+            if (!sent) goto done;
             if (!keepAlive) goto done;
         }
     done:
