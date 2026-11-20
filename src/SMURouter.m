@@ -99,6 +99,11 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     }
     // Строка для поиска ключевых слов: путь + query (+ короткое текстовое тело POST).
     NSString *hay = [[NSString stringWithFormat:@"%@?%@ %@", path, query ?: @"", bodyStr] lowercaseString];
+    // "appstore" в пути конфигурации (…:ios:appstore) не должен срабатывать как слово "store".
+    hay = [hay stringByReplacingOccurrencesOfString:@"appstore" withString:@""];
+    if (bodyStr.length) {
+        SMULog(@"   body: %@", bodyStr.length > 400 ? [bodyStr substringToIndex:400] : bodyStr);
+    }
 
     SMULog(@"%@ %@%@%@ (%lu B body)", method, path, query.length ? @"?" : @"", query ?: @"",
            (unsigned long)body.length);
@@ -130,6 +135,20 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         }
     }
 
+    // 2b. Eve: /config/<id>:<build>:<ver>:ios:appstore/datacenters?country=..
+    // ВНИМАНИЕ: формат ответа оригинала неизвестен — это предположение. Заменить можно через "routes"
+    // в smu_mock.json: {"match":"datacenters","file":"my_datacenters.json"}.
+    if ([path.lowercaseString hasSuffix:@"/datacenters"]) {
+        SMULog(@"   -> datacenters (guessed format)");
+        return SMUJSONResponse(@{
+            @"result": @"ok",
+            @"status": @0,
+            @"datacenters": @[@{@"name": @"local",
+                                @"host": @"eve.gameloft.com",
+                                @"url": @"https://eve.gameloft.com"}],
+        });
+    }
+
     // 3. Ключевые слова.
     NSString *file = nil;
     if ([hay containsString:@"special"] || [hay containsString:@"mission"]) {
@@ -150,6 +169,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         file = @"start.json";
     }
     if (file) {
+        SMULog(@"   -> %@", file);
         SMUResponse *r = SMUFileResponse(file);
         if (r) return r;
     }
