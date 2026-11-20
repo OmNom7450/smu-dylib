@@ -326,16 +326,27 @@ static int SMUListen(uint16_t *portInOut, int tries) {
     return -1;
 }
 
-static void SMUAcceptLoop(int lfd, BOOL tls) {
+// iOS закрывает сокеты приложения, когда оно уходит в фон (accept -> EBADF). Поэтому при ошибке
+// слушающий сокет открывается заново на том же порту, а не останавливается навсегда.
+static void SMUAcceptLoop(int lfd, uint16_t port, BOOL tls) {
     dispatch_queue_t workers = dispatch_queue_create(tls ? "smu.tls.workers" : "smu.http.workers",
                                                      DISPATCH_QUEUE_CONCURRENT);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        int fdListen = lfd;
         for (;;) {
-            int fd = accept(lfd, NULL, NULL);
+            int fd = accept(fdListen, NULL, NULL);
             if (fd < 0) {
                 if (errno == EINTR || errno == ECONNABORTED) continue;
-                SMULog(@"accept failed (%d), listener stopped", errno);
-                return;
+                SMULog(@"accept failed (%d) on port %u -> re-listening", errno, port);
+                close(fdListen);
+                fdListen = -1;
+                while (fdListen < 0) {
+                    uint16_t p = port;
+                    fdListen = SMUListen(&p, 1);  // строго тот же порт
+                    if (fdListen < 0) [NSThread sleepForTimeInterval:1.0];
+                }
+                SMULog(@"listener on port %u restored", port);
+                continue;
             }
             dispatch_async(workers, ^{ SMUServeConnection(fd, tls); });
         }
@@ -387,14 +398,14 @@ BOOL SMUServerStart(void) {
         SMULog(@"cannot bind HTTP port %u..+9", http);
         return NO;
     }
-    SMUAcceptLoop(hfd, NO);
+    SMUAcceptLoop(hfd, http, NO);
 
     uint16_t tlsPort = 0;
     if (SMULoadIdentity()) {
         id tp = SMUConfig()[@"tls_port"];
         tlsPort = [tp isKindOfClass:[NSNumber class]] ? (uint16_t)[tp intValue] : SMU_DEFAULT_TLS_PORT;
         int tfd = SMUListen(&tlsPort, 10);
-        if (tfd >= 0) SMUAcceptLoop(tfd, YES);
+        if (tfd >= 0) SMUAcceptLoop(tfd, tlsPort, YES);
         else { tlsPort = 0; SMULog(@"cannot bind TLS port"); }
     }
     SMUSetPorts(http, tlsPort);

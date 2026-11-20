@@ -1,0 +1,24 @@
+// SMUProfile.h — профиль игрока на устройстве (Documents/smu_profile.json) и логика покупок.
+// Стартовые значения берутся из start.json, цены — из shop_catalog.json:
+//   { "<ID покупки>": { "amount": <цена>, "currency": "cash" | "coins" | "keys" } }
+#import <Foundation/Foundation.h>
+
+@interface SMUProfile : NSObject
++ (instancetype)shared;
+
+// Текущий баланс: {"coins":..,"cash":..,"keys":..,...}
+- (NSDictionary *)inventory;
+
+// start.json, в котором "inventory" заменён на актуальный баланс игрока.
+- (NSDictionary *)startDocument;
+
+// Ищет в тексте (путь + query + тело) первый токен, совпадающий с ID из каталога. nil — не найдено.
+- (NSString *)catalogItemInText:(NSString *)text;
+
+// Покупка: проверка цены/баланса, списание, сохранение.
+// Возвращает {"ok":BOOL,"error":..,"price":..,"currency":..,"balance":..,"inventory":{..}}.
+- (NSDictionary *)purchaseItem:(NSString *)itemId;
+
+// Для отладки (/__smu/profile).
+- (NSDictionary *)snapshot;
+@end

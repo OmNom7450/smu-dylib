@@ -1,0 +1,118 @@
+#import "SMUProfile.h"
+#import "SMUCommon.h"
+
+@implementation SMUProfile {
+    NSDictionary *_catalog;
+    NSDictionary *_start;
+    NSMutableDictionary *_inventory;
+    NSMutableDictionary *_purchases;
+    NSString *_path;
+}
+
++ (instancetype)shared {
+    static SMUProfile *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        s = [SMUProfile new];
+        [s load];
+    });
+    return s;
+}
+
+- (NSDictionary *)readJSONFile:(NSString *)file {
+    NSString *p = SMUResourcePath(file);
+    if (!p) return nil;
+    NSData *d = [NSData dataWithContentsOfFile:p];
+    if (!d) return nil;
+    id o = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+    return [o isKindOfClass:[NSDictionary class]] ? o : nil;
+}
+
+- (void)load {
+    _catalog = [self readJSONFile:@"shop_catalog.json"] ?: @{};
+    _start = [self readJSONFile:@"start.json"] ?: @{};
+
+    NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    _path = dirs.count ? [dirs[0] stringByAppendingPathComponent:@"smu_profile.json"] : nil;
+
+    NSDictionary *saved = nil;
+    if (_path) {
+        NSData *d = [NSData dataWithContentsOfFile:_path];
+        id o = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        if ([o isKindOfClass:[NSDictionary class]]) saved = o;
+    }
+    NSDictionary *inv = [saved[@"inventory"] isKindOfClass:[NSDictionary class]] ? saved[@"inventory"] : nil;
+    if (!inv) {
+        inv = [_start[@"inventory"] isKindOfClass:[NSDictionary class]] ? _start[@"inventory"] : @{};
+        SMULog(@"profile: created from start.json inventory");
+    }
+    _inventory = [NSMutableDictionary dictionaryWithDictionary:inv];
+    NSDictionary *pur = [saved[@"purchases"] isKindOfClass:[NSDictionary class]] ? saved[@"purchases"] : @{};
+    _purchases = [NSMutableDictionary dictionaryWithDictionary:pur];
+    SMULog(@"profile: %lu catalog items, inventory=%@", (unsigned long)_catalog.count, _inventory);
+    [self save];
+}
+
+- (void)save {  // вызывать под @synchronized(self)
+    if (!_path) return;
+    NSDictionary *d = @{@"inventory": _inventory, @"purchases": _purchases};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:d options:NSJSONWritingPrettyPrinted error:nil];
+    [data writeToFile:_path atomically:YES];
+}
+
+- (NSDictionary *)inventory {
+    @synchronized (self) { return [_inventory copy]; }
+}
+
+- (NSDictionary *)startDocument {
+    @synchronized (self) {
+        NSMutableDictionary *m = [NSMutableDictionary dictionaryWithDictionary:_start];
+        m[@"inventory"] = [_inventory copy];
+        return m;
+    }
+}
+
+- (NSString *)catalogItemInText:(NSString *)text {
+    if (!text.length) return nil;
+    NSString *t = [text stringByRemovingPercentEncoding] ?: text;
+    static NSRegularExpression *re;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:@"[A-Za-z0-9_]+" options:0 error:nil];
+    });
+    __block NSString *found = nil;
+    [re enumerateMatchesInString:t options:0 range:NSMakeRange(0, t.length)
+                      usingBlock:^(NSTextCheckingResult *m, NSMatchingFlags f, BOOL *stop) {
+        NSString *tok = [t substringWithRange:m.range];
+        if (_catalog[tok]) { found = tok; *stop = YES; }
+    }];
+    return found;
+}
+
+- (NSDictionary *)purchaseItem:(NSString *)itemId {
+    @synchronized (self) {
+        NSDictionary *e = [_catalog[itemId] isKindOfClass:[NSDictionary class]] ? _catalog[itemId] : nil;
+        if (!e) return @{@"ok": @NO, @"error": @"unknown_item"};
+        long long amount = [e[@"amount"] longLongValue];
+        NSString *cur = [e[@"currency"] isKindOfClass:[NSString class]] ? e[@"currency"] : @"";
+        long long bal = [_inventory[cur] longLongValue];
+        if (bal < amount) {
+            SMULog(@"purchase %@ DENIED: need %lld %@, have %lld", itemId, amount, cur, bal);
+            return @{@"ok": @NO, @"error": @"insufficient_funds", @"price": @(amount),
+                     @"currency": cur, @"balance": @(bal), @"inventory": [_inventory copy]};
+        }
+        _inventory[cur] = @(bal - amount);
+        _purchases[itemId] = @([_purchases[itemId] longLongValue] + 1);
+        [self save];
+        SMULog(@"purchase %@ OK: -%lld %@ -> %lld", itemId, amount, cur, bal - amount);
+        return @{@"ok": @YES, @"price": @(amount), @"currency": cur,
+                 @"balance": @(bal - amount), @"inventory": [_inventory copy]};
+    }
+}
+
+- (NSDictionary *)snapshot {
+    @synchronized (self) {
+        return @{@"inventory": [_inventory copy], @"purchases": [_purchases copy]};
+    }
+}
+@end

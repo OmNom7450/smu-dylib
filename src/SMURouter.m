@@ -1,8 +1,11 @@
 #import "SMURouter.h"
 #import "SMUCommon.h"
+#import "SMUProfile.h"
 
 @implementation SMUResponse
 @end
+
+static SMUResponse *SMUJSONResponse(id obj);  // определена ниже
 
 static NSString *SMUContentTypeForFile(NSString *file) {
     NSString *ext = file.pathExtension.lowercaseString;
@@ -47,6 +50,10 @@ static SMUResponse *SMUMakeResponse(NSInteger status, NSString *ct, NSData *body
 }
 
 static SMUResponse *SMUFileResponse(NSString *file) {
+    // start.json отдаём с актуальным балансом игрока (после покупок), а не с исходным.
+    if ([file isEqualToString:@"start.json"] && SMULoadResource(file)) {
+        return SMUJSONResponse([[SMUProfile shared] startDocument]);
+    }
     NSData *d = SMULoadResource(file);
     if (!d) {
         SMULog(@"resource missing in bundle: %@", file);
@@ -73,12 +80,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         @"time": @(now),
         @"message": @"SMULocalMock offline stub",
     }];
-    if (withProfile) {
-        NSData *sd = SMULoadResource(@"start.json");
-        if (sd) {
-            id prof = [NSJSONSerialization JSONObjectWithData:sd options:0 error:nil];
-            if (prof) o[@"profile"] = prof;
-        }
+    if (withProfile && SMULoadResource(@"start.json")) {
+        o[@"profile"] = [[SMUProfile shared] startDocument];
     }
     id override = SMUConfig()[@"stub"];
     if ([override isKindOfClass:[NSDictionary class]]) [o addEntriesFromDictionary:override];
@@ -110,6 +113,9 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
 
     if ([path isEqualToString:@"/__smu/ping"]) {
         return SMUJSONResponse(@{@"pong": @YES});
+    }
+    if ([path isEqualToString:@"/__smu/profile"]) {
+        return SMUJSONResponse([[SMUProfile shared] snapshot]);
     }
 
     // 1. Пользовательские правила из smu_mock.json: {"routes":[{"match":"substr","file":"x.json"}]}
@@ -177,6 +183,28 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         SMULog(@"   -> pandora locate '%@'", svc);
         NSString *u = [NSString stringWithFormat:@"https://eve.gameloft.com/%@/", svc ?: @""];
         return SMUMakeResponse(200, @"text/plain; charset=utf-8", [u dataUsingEncoding:NSUTF8StringEncoding]);
+    }
+
+    // 2c. Покупка: в запросе (путь/query/тело) встречается ID из shop_catalog.json.
+    // ВНИМАНИЕ: реальный формат запроса и ответа игры неизвестен — формат ответа здесь предположение.
+    {
+        BOOL looksLikePurchase = [method isEqualToString:@"POST"] || [hay containsString:@"purchase"] ||
+                                 [hay containsString:@"buy"] || [hay containsString:@"transaction"];
+        if (looksLikePurchase) {
+            NSString *raw = [NSString stringWithFormat:@"%@ %@ %@", path, query ?: @"", bodyStr];
+            NSString *itemId = [[SMUProfile shared] catalogItemInText:raw];
+            if (itemId) {
+                NSDictionary *res = [[SMUProfile shared] purchaseItem:itemId];
+                BOOL ok = [res[@"ok"] boolValue];
+                NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:res];
+                [o removeObjectForKey:@"ok"];
+                o[@"item"] = itemId;
+                o[@"result"] = ok ? @"ok" : @"error";
+                o[@"status"] = ok ? @0 : @402;
+                o[@"error"] = ok ? @0 : (res[@"error"] ?: @"error");
+                return SMUJSONResponse(o);
+            }
+        }
     }
 
     // 3. Ключевые слова.
