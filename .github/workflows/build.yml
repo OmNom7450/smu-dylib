@@ -1,0 +1,48 @@
+name: Build SMULocalMock.dylib
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Compile arm64 dylib
+        run: |
+          mkdir -p build
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -isysroot "$SDK" \
+            -miphoneos-version-min=12.0 \
+            -dynamiclib -fobjc-arc -O2 -Wall -Wno-deprecated-declarations \
+            -install_name @rpath/SMULocalMock.dylib \
+            -framework Foundation -framework Security -framework CFNetwork \
+            src/*.m \
+            -o build/SMULocalMock.dylib
+
+      - name: Ad-hoc sign (Sideloadly re-signs anyway)
+        run: codesign -f -s - build/SMULocalMock.dylib
+
+      - name: Verify
+        run: |
+          lipo -info build/SMULocalMock.dylib
+          otool -l build/SMULocalMock.dylib | grep -A2 LC_ID_DYLIB
+          otool -L build/SMULocalMock.dylib
+          nm -gU build/SMULocalMock.dylib | head -20
+          otool -l build/SMULocalMock.dylib | grep -c __interpose
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SMULocalMock-dylib
+          path: build/SMULocalMock.dylib
+          if-no-files-found: error
