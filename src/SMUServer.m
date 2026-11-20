@@ -333,13 +333,23 @@ static void SMUAcceptLoop(int lfd, BOOL tls) {
 
 // Загружает TLS-идентичность из pocket.p12 (если он лежит в бандле и в smu_mock.json задан p12_password).
 static BOOL SMULoadIdentity(void) {
-    NSString *p = SMUResourcePath(@"pocket.p12");
-    if (!p) return NO;
+    // Сначала собственный сертификат smu_tls.p12 (пароль по умолчанию "smu"), затем pocket.p12.
+    NSString *p = SMUResourcePath(@"smu_tls.p12");
     id pw = SMUConfig()[@"p12_password"];
-    if (![pw isKindOfClass:[NSString class]]) {
-        SMULog(@"pocket.p12 found, but 'p12_password' is not set in smu_mock.json -> TLS listener disabled");
-        return NO;
+    if (p) {
+        if (![pw isKindOfClass:[NSString class]]) pw = @"smu";
+    } else {
+        p = SMUResourcePath(@"pocket.p12");
+        if (!p) {
+            SMULog(@"no smu_tls.p12 / pocket.p12 in bundle -> TLS listener disabled");
+            return NO;
+        }
+        if (![pw isKindOfClass:[NSString class]]) {
+            SMULog(@"pocket.p12 found, but 'p12_password' is not set in smu_mock.json -> TLS listener disabled");
+            return NO;
+        }
     }
+    SMULog(@"TLS identity file: %@", p.lastPathComponent);
     NSData *d = [NSData dataWithContentsOfFile:p];
     if (!d) return NO;
     CFArrayRef items = NULL;
