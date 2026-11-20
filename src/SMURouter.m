@@ -55,7 +55,7 @@ static SMUResponse *SMUFileResponse(NSString *file) {
     return SMUMakeResponse(200, SMUContentTypeForFile(file), d);
 }
 
-static SMUResponse *SMUJSONResponse(NSDictionary *obj) {
+static SMUResponse *SMUJSONResponse(id obj) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
     return SMUMakeResponse(200, @"application/json; charset=utf-8", d);
 }
@@ -138,15 +138,45 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     // 2b. Eve: /config/<id>:<build>:<ver>:ios:appstore/datacenters?country=..
     // ВНИМАНИЕ: формат ответа оригинала неизвестен — это предположение. Заменить можно через "routes"
     // в smu_mock.json: {"match":"datacenters","file":"my_datacenters.json"}.
-    if ([path.lowercaseString hasSuffix:@"/datacenters"]) {
-        SMULog(@"   -> datacenters (guessed format)");
-        return SMUJSONResponse(@{
-            @"result": @"ok",
-            @"status": @0,
-            @"datacenters": @[@{@"name": @"local",
-                                @"host": @"eve.gameloft.com",
-                                @"url": @"https://eve.gameloft.com"}],
-        });
+    // Формат взят из описания офлайн-сервера другой игры Gameloft на том же Eve/Gaia
+    // (github.com/Swarce/mcvs-offline, docs/protocol/auth.md) и совпадает с полями клиента
+    // (preferred, country_code). Для этой игры не проверено.
+    NSString *lp = path.lowercaseString;
+    if ([lp hasSuffix:@"/datacenters"]) {
+        SMULog(@"   -> eve datacenters");
+        return SMUJSONResponse(@[@{@"name": @"smu",
+                                   @"status": @"active",
+                                   @"preferred": @YES,
+                                   @"country_code": @"US"}]);
+    }
+    if ([lp containsString:@"/datacenters/"] && [lp hasSuffix:@"/urls"]) {
+        SMULog(@"   -> eve datacenters/urls");
+        NSMutableDictionary *m = [NSMutableDictionary dictionary];
+        for (NSString *k in @[@"pandora", @"game_portal", @"ads_agency", @"marketing_site",
+                              @"ecomm_api_root", @"crm_iap", @"etsv2", @"storage", @"auth",
+                              @"janus", @"hestia", @"hermes", @"osiris", @"olympus", @"iris",
+                              @"matchmaker", @"lottery", @"schedule", @"transaction", @"alerts",
+                              @"social", @"seshat", @"kairos", @"ofc", @"gllive"]) {
+            m[k] = [NSString stringWithFormat:@"https://eve.gameloft.com/%@/", k];
+        }
+        id extra = SMUConfig()[@"urls"];  // можно дополнить/переопределить в smu_mock.json
+        if ([extra isKindOfClass:[NSDictionary class]]) [m addEntriesFromDictionary:extra];
+        return SMUJSONResponse(m);
+    }
+    // Pandora locate: /…/locate/<service> или /…/locate?service=<service> -> URL обычным текстом.
+    if ([lp containsString:@"/locate"]) {
+        NSString *svc = nil;
+        for (NSString *kv in [(query ?: @"") componentsSeparatedByString:@"&"]) {
+            if ([kv hasPrefix:@"service="]) svc = [[kv substringFromIndex:8] stringByRemovingPercentEncoding];
+        }
+        if (!svc.length) {
+            NSRange r = [lp rangeOfString:@"/locate/"];
+            if (r.location != NSNotFound) svc = [path substringFromIndex:r.location + r.length];
+        }
+        svc = [svc stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
+        SMULog(@"   -> pandora locate '%@'", svc);
+        NSString *u = [NSString stringWithFormat:@"https://eve.gameloft.com/%@/", svc ?: @""];
+        return SMUMakeResponse(200, @"text/plain; charset=utf-8", [u dataUsingEncoding:NSUTF8StringEncoding]);
     }
 
     // 3. Ключевые слова.
