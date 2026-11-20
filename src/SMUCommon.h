@@ -25,6 +25,9 @@ BOOL SMUHostIsRedirected(NSString *host);
 BOOL SMUHostIsRedirectedC(const char *host);
 BOOL SMUHostIsLoopback(NSString *host);
 
+// Пишет строку в лог только один раз (для диагностики: имена хостов, адреса подключений).
+void SMULogOnce(NSString *key);
+
 // Лог: NSLog + файл Documents/smu_mock.log
 void SMULog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 

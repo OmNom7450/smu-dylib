@@ -60,6 +60,9 @@ static NSString *const kSMUHandledKey = @"SMUHandled";
     if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) return NO;
     if ([NSURLProtocol propertyForKey:kSMUHandledKey inRequest:request]) return NO;
     if (SMUHttpPort() == 0) return NO;
+    if (!SMUHostIsLoopback(u.host)) {
+        SMULogOnce([NSString stringWithFormat:@"DIAG url-request: %@://%@%@", scheme, u.host, u.path ?: @""]);
+    }
     return SMUHostIsRedirected(u.host);
 }
 
@@ -170,6 +173,9 @@ static void SMUSwizzleSessionFactory(void) {
 
 static int smu_getaddrinfo(const char *node, const char *service,
                            const struct addrinfo *hints, struct addrinfo **res) {
+    if (node) {
+        SMULogOnce([NSString stringWithFormat:@"DIAG getaddrinfo: %s service=%s", node, service ?: "-"]);
+    }
     if (node && SMUHttpPort() && SMUHostIsRedirectedC(node)) {
         return getaddrinfo("127.0.0.1", service, hints, res);
     }
@@ -177,6 +183,9 @@ static int smu_getaddrinfo(const char *node, const char *service,
 }
 
 static struct hostent *smu_gethostbyname(const char *name) {
+    if (name) {
+        SMULogOnce([NSString stringWithFormat:@"DIAG gethostbyname: %s", name]);
+    }
     if (name && SMUHttpPort() && SMUHostIsRedirectedC(name)) {
         return gethostbyname("127.0.0.1");
     }
@@ -185,6 +194,20 @@ static struct hostent *smu_gethostbyname(const char *name) {
 
 // После подмены DNS клиент подключается к 127.0.0.1:80 / :443 — переводим на порты нашего сервера.
 static int smu_connect(int s, const struct sockaddr *addr, socklen_t len) {
+    if (addr && (addr->sa_family == AF_INET || addr->sa_family == AF_INET6)) {
+        char ip[INET6_ADDRSTRLEN] = "?";
+        int port = 0;
+        if (addr->sa_family == AF_INET && len >= sizeof(struct sockaddr_in)) {
+            const struct sockaddr_in *a4 = (const struct sockaddr_in *)addr;
+            inet_ntop(AF_INET, &a4->sin_addr, ip, sizeof ip);
+            port = ntohs(a4->sin_port);
+        } else if (addr->sa_family == AF_INET6 && len >= sizeof(struct sockaddr_in6)) {
+            const struct sockaddr_in6 *a6 = (const struct sockaddr_in6 *)addr;
+            inet_ntop(AF_INET6, &a6->sin6_addr, ip, sizeof ip);
+            port = ntohs(a6->sin6_port);
+        }
+        SMULogOnce([NSString stringWithFormat:@"DIAG connect: %s:%d", ip, port]);
+    }
     if (addr && addr->sa_family == AF_INET && len >= sizeof(struct sockaddr_in)) {
         struct sockaddr_in in;
         memcpy(&in, addr, sizeof in);

@@ -45,6 +45,20 @@ void SMULog(NSString *fmt, ...) {
     });
 }
 
+void SMULogOnce(NSString *key) {
+    static NSMutableSet *seen;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ seen = [NSMutableSet set]; });
+    BOOL isNew = NO;
+    @synchronized (seen) {
+        if (seen.count < 2000 && ![seen containsObject:key]) {
+            [seen addObject:key];
+            isNew = YES;
+        }
+    }
+    if (isNew) SMULog(@"%@", key);
+}
+
 void SMULoadConfig(void) {
     NSDictionary *d = nil;
     NSString *p = SMUResourcePath(@"smu_mock.json");
