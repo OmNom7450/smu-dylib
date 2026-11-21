@@ -188,7 +188,9 @@ static int smu_getaddrinfo(const char *node, const char *service,
             SMULogOnce(m);
         }
     }
-    if (node && SMUHttpPort() && SMUHostIsRedirectedC(node)) {
+    // Игра (встроенный curl) зачем-то запрашивает хост "https" — видимо, разбирает адрес не так, как ожидается.
+    // Отправляем и его на наш сервер: тогда в логе будет видно, КАКОЙ путь она запрашивает у этого "хоста".
+    if (node && SMUHttpPort() && (SMUHostIsRedirectedC(node) || strcmp(node, "https") == 0)) {
         return getaddrinfo("127.0.0.1", service, hints, res);
     }
     return getaddrinfo(node, service, hints, res);
