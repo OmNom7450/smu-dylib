@@ -275,7 +275,9 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         }
         if ([lp containsString:@"/updateprofile/"] && [lp hasSuffix:@"inventory.php"]) {
             SMULog(@"   -> portal inventory (%@)", lp.lastPathComponent);
-            return SMUJSONResponse(@{@"status": @0, @"inventory": [[SMUProfile shared] inventory]});
+            // Игра разбирает ответ как документ профиля (ключи _config_version, _inventory, _pending_rewards,
+            // _srequests, total_spent … — как в start.json). Отдаём его с актуальным балансом; письмо — один раз.
+            return SMUJSONResponse([[SMUProfile shared] startDocumentConsumingMail:YES]);
         }
         if ([lp hasSuffix:@"/messages/inboxrequest.php"]) {
             SMULog(@"   -> portal inbox");
@@ -284,8 +286,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         }
         if ([lp containsString:@"/validation/"] || [lp containsString:@"/infinitemode/"] ||
             [lp containsString:@"/alliances/"]) {
-            SMULog(@"   -> portal action ok-stub (%@)", lp.lastPathComponent);
-            return SMUJSONResponse(@{@"status": @0, @"inventory": [[SMUProfile shared] inventory]});
+            SMULog(@"   -> portal action -> profile document (%@)", lp.lastPathComponent);
+            return SMUJSONResponse([[SMUProfile shared] startDocumentConsumingMail:NO]);
         }
         if ([lp containsString:@"ingamenews.php"] || [lp containsString:@"iphoneloading.php"]) {
             SMULog(@"   -> news/loading empty");
