@@ -227,6 +227,39 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         }
     }
 
+    // 2c. Портал игры (пути взяты из таблицы запросов в бинарнике: /game_portal/.../api/v460/<Группа>/<Метод>.php).
+    // Тела запросов зашифрованы (encrypt=&params=...), формат ответов игры неизвестен — отдаём сохранённые файлы
+    // как есть и пишем в лог, что ответила игра, чтобы уточнить на следующем шаге.
+    {
+        NSString *pf = nil;
+        if ([lp hasSuffix:@"/portaldata/getgamedata.php"])          pf = @"special_missions.json";
+        else if ([lp hasSuffix:@"/portaldata/getevents.php"])       pf = @"events.json";
+        else if ([lp hasSuffix:@"/portaldata/getlocalization.php"]) pf = @"strings_2099.dat";
+        if (pf) {
+            SMULog(@"   -> portal %@ -> %@", lp.lastPathComponent, pf);
+            SMUResponse *r = SMUFileResponse(pf);
+            if (r) return r;
+        }
+        if ([lp containsString:@"/updateprofile/"] && [lp hasSuffix:@"inventory.php"]) {
+            SMULog(@"   -> portal inventory (%@)", lp.lastPathComponent);
+            return SMUJSONResponse(@{@"status": @0, @"inventory": [[SMUProfile shared] inventory]});
+        }
+        if ([lp hasSuffix:@"/messages/inboxrequest.php"]) {
+            SMULog(@"   -> portal inbox");
+            NSDictionary *st = [[SMUProfile shared] startDocumentConsumingMail:YES];
+            return SMUJSONResponse(@{@"status": @0, @"messages": st[@"_mail"] ?: @[]});
+        }
+        if ([lp containsString:@"/validation/"] || [lp containsString:@"/infinitemode/"] ||
+            [lp containsString:@"/alliances/"]) {
+            SMULog(@"   -> portal action ok-stub (%@)", lp.lastPathComponent);
+            return SMUJSONResponse(@{@"status": @0, @"inventory": [[SMUProfile shared] inventory]});
+        }
+        if ([lp containsString:@"ingamenews.php"] || [lp containsString:@"iphoneloading.php"]) {
+            SMULog(@"   -> news/loading empty");
+            return SMUJSONResponse(@{});
+        }
+    }
+
     // 3. Ключевые слова.
     NSString *file = nil;
     if ([hay containsString:@"special"] || [hay containsString:@"mission"]) {
