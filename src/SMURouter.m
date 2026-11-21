@@ -183,11 +183,31 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                               @"janus", @"hestia", @"hermes", @"osiris", @"olympus", @"iris",
                               @"matchmaker", @"lottery", @"schedule", @"transaction", @"alerts",
                               @"social", @"seshat", @"kairos", @"ofc", @"gllive"]) {
-            m[k] = [NSString stringWithFormat:@"https://eve.gameloft.com/%@/", k];
+            // Лог показал: клиент авторизации сам добавляет "https://" к адресу из этого списка (получался хост "https").
+            // Поэтому для таких сервисов отдаём адрес без схемы и без хвостового "/". Четыре сервиса, чьи запросы
+            // уже ходили на нужный хост с полным адресом, оставляем как есть.
+            BOOL fullUrl = [@[@"pandora", @"game_portal", @"ads_agency", @"marketing_site"] containsObject:k];
+            m[k] = fullUrl ? [NSString stringWithFormat:@"https://eve.gameloft.com/%@/", k]
+                           : [NSString stringWithFormat:@"eve.gameloft.com/%@", k];
         }
         id extra = SMUConfig()[@"urls"];  // можно дополнить/переопределить в smu_mock.json
         if ([extra isKindOfClass:[NSDictionary class]]) [m addEntriesFromDictionary:extra];
         return SMUJSONResponse(m);
+    }
+    // Авторизация Gaia (Janus): GET .../authenticate?password=... и POST .../authorize (OAuth2 password grant).
+    // Формат ответа угадан по стандартному OAuth2; реальный формат игры проверяется по логу.
+    if ([lp hasSuffix:@"/authenticate"]) {
+        SMULog(@"   -> auth authenticate");
+        return SMUJSONResponse(@{@"status": @"ok"});
+    }
+    if ([lp hasSuffix:@"/authorize"]) {
+        NSString *scope = @"";
+        for (NSString *kv in [bodyStr componentsSeparatedByString:@"&"]) {
+            if ([kv hasPrefix:@"scope="]) scope = [[[kv substringFromIndex:6] stringByReplacingOccurrencesOfString:@"+" withString:@" "] stringByRemovingPercentEncoding] ?: @"";
+        }
+        SMULog(@"   -> auth authorize (token)");
+        return SMUJSONResponse(@{@"access_token": @"smu_local_token", @"token_type": @"Bearer",
+                                 @"expires_in": @86400, @"scope": scope});
     }
     // Pandora locate: /…/locate/<service> или /…/locate?service=<service> -> URL обычным текстом.
     if ([lp containsString:@"/locate"]) {
@@ -209,7 +229,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
             NSString *p = dirs.count ? [dirs[0] stringByAppendingPathComponent:@"smu_locate_variant.txt"] : nil;
             NSUInteger n = p ? (NSUInteger)[[NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] integerValue] : 0;
-            locIdx = n % 4;
+            locIdx = 0; (void)n;  // вариант 0 (голый хост): клиент сам добавляет схему
             [[NSString stringWithFormat:@"%lu", (unsigned long)(n + 1)] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
         });
         NSArray *locVariants = @[@"eve.gameloft.com", @"https://eve.gameloft.com", @"eve.gameloft.com:443", @"https://eve.gameloft.com:443"];
