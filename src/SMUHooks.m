@@ -7,6 +7,8 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <string.h>
+#include <execinfo.h>
+#include <mach-o/dyld.h>
 
 static NSString *const kSMUHandledKey = @"SMUHandled";
 
@@ -175,6 +177,16 @@ static int smu_getaddrinfo(const char *node, const char *service,
                            const struct addrinfo *hints, struct addrinfo **res) {
     if (node) {
         SMULogOnce([NSString stringWithFormat:@"DIAG getaddrinfo: %s service=%s", node, service ?: "-"]);
+        // Диагностика: кто в игре запрашивает странный хост "https". Пишем адреса вызывающих функций
+        // относительно основного образа (по ним я найду функцию в бинарнике).
+        if (strcmp(node, "https") == 0) {
+            void *bt[12];
+            int n = backtrace(bt, 12);
+            intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+            NSMutableString *m = [NSMutableString stringWithString:@"DIAG caller-of-https:"];
+            for (int i = 1; i < n; i++) [m appendFormat:@" %#lx", (unsigned long)((intptr_t)bt[i] - slide)];
+            SMULogOnce(m);
+        }
     }
     if (node && SMUHttpPort() && SMUHostIsRedirectedC(node)) {
         return getaddrinfo("127.0.0.1", service, hints, res);
