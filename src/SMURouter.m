@@ -201,7 +201,9 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         }
         svc = [svc stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
         SMULog(@"   -> pandora locate '%@'", svc);
-        NSString *u = [NSString stringWithFormat:@"https://eve.gameloft.com/%@/", svc ?: @""];
+        // В логе игра после ответа "https://eve.gameloft.com/<svc>/" резолвила хост "https" — то есть клиент сам
+        // добавляет схему и ждёт только имя хоста (как настоящий Pandora). Отдаём голый хост.
+        NSString *u = @"eve.gameloft.com";
         return SMUMakeResponse(200, @"text/plain; charset=utf-8", [u dataUsingEncoding:NSUTF8StringEncoding]);
     }
 
