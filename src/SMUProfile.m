@@ -110,6 +110,14 @@
     @synchronized (self) {
         NSDictionary *e = [_catalog[itemId] isKindOfClass:[NSDictionary class]] ? _catalog[itemId] : nil;
         if (!e) return @{@"ok": @NO, @"error": @"unknown_item"};
+        // "dynamic": true — цену задаёт сама игра (она списывает у себя), сервер только подтверждает покупку.
+        if ([e[@"dynamic"] boolValue]) {
+            _purchases[itemId] = @([_purchases[itemId] longLongValue] + 1);
+            [self save];
+            SMULog(@"purchase %@ OK (dynamic price, game decides)", itemId);
+            return @{@"ok": @YES, @"price": @0, @"currency": e[@"currency"] ?: @"coins",
+                     @"balance": _inventory[e[@"currency"] ?: @"coins"] ?: @0, @"inventory": [_inventory copy]};
+        }
         long long amount = [e[@"amount"] longLongValue];
         NSString *cur = [e[@"currency"] isKindOfClass:[NSString class]] ? e[@"currency"] : @"";
         long long bal = [_inventory[cur] longLongValue];
