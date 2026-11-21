@@ -201,9 +201,20 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         }
         svc = [svc stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
         SMULog(@"   -> pandora locate '%@'", svc);
-        // В логе игра после ответа "https://eve.gameloft.com/<svc>/" резолвила хост "https" — то есть клиент сам
-        // добавляет схему и ждёт только имя хоста (как настоящий Pandora). Отдаём голый хост.
-        NSString *u = @"eve.gameloft.com";
+        // Формат ответа Pandora-locate неизвестен, поэтому на каждом запуске игры пробуем следующий вариант
+        // (счётчик в Documents/smu_locate_variant.txt). Лог пишет, какой вариант был в запуске.
+        static NSUInteger locIdx;
+        static dispatch_once_t locOnce;
+        dispatch_once(&locOnce, ^{
+            NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+            NSString *p = dirs.count ? [dirs[0] stringByAppendingPathComponent:@"smu_locate_variant.txt"] : nil;
+            NSUInteger n = p ? (NSUInteger)[[NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] integerValue] : 0;
+            locIdx = n % 4;
+            [[NSString stringWithFormat:@"%lu", (unsigned long)(n + 1)] writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        });
+        NSArray *locVariants = @[@"eve.gameloft.com", @"https://eve.gameloft.com", @"eve.gameloft.com:443", @"https://eve.gameloft.com:443"];
+        NSString *u = locVariants[locIdx];
+        SMULog(@"   -> locate VARIANT %lu: %@", (unsigned long)locIdx, u);
         return SMUMakeResponse(200, @"text/plain; charset=utf-8", [u dataUsingEncoding:NSUTF8StringEncoding]);
     }
 
