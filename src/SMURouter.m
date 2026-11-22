@@ -158,6 +158,9 @@ static SMUResponse *SMUPortalReply(NSDictionary *preq, NSDictionary *doc, NSDict
         NSMutableDictionary *l = doc ? [doc mutableCopy] : [NSMutableDictionary dictionary];
         [l removeObjectForKey:@"_mail"];
         if (extra) [l addEntriesFromDictionary:extra];
+        // srequestID в ответе — МАССИВ id обработанных запросов (разбор 0x1005a796c: перебор элементов и подтверждение
+        // каждого запроса в очереди клиента). Скаляр игра игнорировала, и запрос оставался неподтверждённым.
+        if (preq[@"srequestID"]) l[@"srequestID"] = @[preq[@"srequestID"]];
         return SMUPortalResponseRaw(l);
     }
     NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:extra ?: @{}];
@@ -399,7 +402,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 // целое число (булево true не засчитывается), поэтому отдаём 1, а не true. Подъём ранга и списание
                 // игра затем делает у себя локально (колбэк RankUp 0x100562fd0).
                 NSMutableDictionary *o4 = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @1}];
-                if (preq[@"srequestID"]) o4[@"srequestID"] = preq[@"srequestID"];
+                if (preq[@"srequestID"]) o4[@"srequestID"] = @[preq[@"srequestID"]];
                 return SMUPortalResponseRaw(o4);
             }
             if (rmode == 1) {
