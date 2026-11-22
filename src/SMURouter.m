@@ -153,7 +153,12 @@ static SMUResponse *SMUPortalReply(NSDictionary *preq, NSDictionary *doc, NSDict
     NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:extra ?: @{}];
     o[@"success"] = @YES;
     if (preq[@"srequestID"]) o[@"srequestID"] = preq[@"srequestID"];
-    if (doc) o[@"seshat"] = doc;
+    if (doc) {
+        // «_mail» — наш собственный ключ (не из формата игры), игра на нём падает: в seshat не отдаём.
+        NSMutableDictionary *d = [doc mutableCopy];
+        [d removeObjectForKey:@"_mail"];
+        o[@"seshat"] = d;
+    }
     return SMUPortalResponseRaw(o);
 }
 static SMUResponse *SMUPortalResponseRaw(id obj) {
@@ -400,12 +405,12 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         if ([lp hasSuffix:@"/messages/inboxrequest.php"]) {
             SMULog(@"   -> portal inbox");
             NSDictionary *st = [[SMUProfile shared] startDocumentConsumingMail:YES];
-            return SMUPortalReply(preq, st, @{@"status": @0, @"messages": st[@"_mail"] ?: @[]});
+            return SMUPortalReply(preq, nil, @{@"status": @0, @"messages": st[@"_mail"] ?: @[]});
         }
         if ([lp containsString:@"/validation/"] || [lp containsString:@"/infinitemode/"] ||
             [lp containsString:@"/alliances/"]) {
             SMULog(@"   -> portal action -> profile document (%@)", lp.lastPathComponent);
-            return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], nil);
+            { (void)[[SMUProfile shared] startDocumentConsumingMail:NO]; return SMUPortalReply(preq, nil, nil); }
         }
         if ([lp containsString:@"ingamenews.php"] || [lp containsString:@"iphoneloading.php"]) {
             SMULog(@"   -> news/loading empty");
