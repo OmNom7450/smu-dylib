@@ -375,11 +375,11 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSDictionary *pr = [[SMUProfile shared] purchaseItem:@"Consumable_Rankup"];
             SMULog(@"   -> portal RankUp spider=%@ free=%@ -> %@", preq[@"spider_id"], preq[@"is_free"], pr[@"ok"]);
             // Игра падает на ответе RankUp с полным документом профиля. Режимы (smu_mock.json, "rankup_mode"):
-            // 0 — только {"success":true} (по умолчанию), 1 — success + seshat (профиль), 2 — success:false.
+            // 0 — только {"success":true}, 1 — success + seshat (профиль, по умолчанию), 2 — success:false.
             id rm = SMUConfig()[@"rankup_mode"];
-            NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 0;
+            NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 1;
             SMULog(@"   -> RankUp response mode %ld", (long)rmode);
-            if (rmode == 1) return SMUPortalReply(preq, doc, @{@"status": @0});
+            if (rmode == 1) return SMUPortalReply(preq, doc, nil);
             if (rmode == 2) {
                 NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @NO, @"error": @1}];
                 if (preq[@"srequestID"]) e[@"srequestID"] = preq[@"srequestID"];
@@ -410,7 +410,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         if ([lp containsString:@"/validation/"] || [lp containsString:@"/infinitemode/"] ||
             [lp containsString:@"/alliances/"]) {
             SMULog(@"   -> portal action -> profile document (%@)", lp.lastPathComponent);
-            { (void)[[SMUProfile shared] startDocumentConsumingMail:NO]; return SMUPortalReply(preq, nil, nil); }
+            return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], nil);
         }
         if ([lp containsString:@"ingamenews.php"] || [lp containsString:@"iphoneloading.php"]) {
             SMULog(@"   -> news/loading empty");
