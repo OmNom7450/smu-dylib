@@ -67,6 +67,96 @@ static SMUResponse *SMUJSONResponse(id obj) {
     return SMUMakeResponse(200, @"application/json; charset=utf-8", d);
 }
 
+
+// ---- Шифрование портала (найдено в бинарнике) ----
+// Запрос:  params = base64( TEA(ключ A, 32 раунда, блоки по 8 байт, ECB, добивка нулями) ) от JSON + "\n".
+// Ответ (предположение, по декодеру 0x1001bd53c): base64( XXTEA(ключ B) ), нулевая добивка до кратности 4.
+static const uint32_t kSMUKeyA[4] = {2524, 9534, 4591, 7218};
+static const uint32_t kSMUKeyB[4] = {1765, 0, 0, 1765};
+
+static NSData *SMUTEADecrypt(NSData *in) {
+    NSMutableData *out = [NSMutableData dataWithLength:in.length - in.length % 8];
+    const uint32_t *src = in.bytes; uint32_t *dst = out.mutableBytes;
+    for (NSUInteger i = 0; i + 1 < in.length / 4; i += 2) {
+        uint32_t v0 = src[i], v1 = src[i + 1], sum = 0x9e3779b9u * 32;
+        for (int r = 0; r < 32; r++) {
+            v1 -= (((v0 << 4) ^ (v0 >> 5)) + v0) ^ (sum + kSMUKeyA[(sum >> 11) & 3]);
+            sum -= 0x9e3779b9u;
+            v0 -= (((v1 << 4) ^ (v1 >> 5)) + v1) ^ (sum + kSMUKeyA[sum & 3]);
+        }
+        dst[i] = v0; dst[i + 1] = v1;
+    }
+    return out;
+}
+
+static NSData *SMUTEAEncrypt(NSData *in) {
+    NSUInteger n = (in.length + 7) / 8 * 8;
+    NSMutableData *buf = [NSMutableData dataWithLength:n];
+    [buf replaceBytesInRange:NSMakeRange(0, in.length) withBytes:in.bytes];
+    uint32_t *d = buf.mutableBytes;
+    for (NSUInteger i = 0; i + 1 < n / 4; i += 2) {
+        uint32_t v0 = d[i], v1 = d[i + 1], sum = 0;
+        for (int r = 0; r < 32; r++) {
+            v0 += (((v1 << 4) ^ (v1 >> 5)) + v1) ^ (sum + kSMUKeyA[sum & 3]);
+            sum += 0x9e3779b9u;
+            v1 += (((v0 << 4) ^ (v0 >> 5)) + v0) ^ (sum + kSMUKeyA[(sum >> 11) & 3]);
+        }
+        d[i] = v0; d[i + 1] = v1;
+    }
+    return buf;
+}
+
+static NSData *SMUXXTEAEncrypt(NSData *in) {
+    NSUInteger bytes = MAX((in.length + 3) / 4 * 4, (NSUInteger)8);
+    NSMutableData *buf = [NSMutableData dataWithLength:bytes];
+    [buf replaceBytesInRange:NSMakeRange(0, in.length) withBytes:in.bytes];
+    uint32_t *v = buf.mutableBytes; uint32_t n = (uint32_t)(bytes / 4);
+    uint32_t rounds = 6 + 52 / n, sum = 0, z = v[n - 1], y, e;
+    while (rounds-- > 0) {
+        sum += 0x9e3779b9u; e = (sum >> 2) & 3;
+        for (uint32_t p = 0; p < n; p++) {
+            y = v[(p + 1) % n];
+            v[p] += (((z >> 5) ^ (y << 2)) + ((y >> 3) ^ (z << 4))) ^ ((sum ^ y) + (kSMUKeyB[(p & 3) ^ e] ^ z));
+            z = v[p];
+        }
+    }
+    return buf;
+}
+
+// Расшифровывает params из тела запроса (encrypt=&params=<urlencoded base64>) в словарь; nil, если не вышло.
+static NSDictionary *SMUDecodePortalBody(NSData *body, NSString *query) {
+    NSString *all = [NSString stringWithFormat:@"%@&%@", query ?: @"",
+                     body ? ([[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding] ?: @"") : @""];
+    for (NSString *kv in [all componentsSeparatedByString:@"&"]) {
+        if (![kv hasPrefix:@"params="]) continue;
+        NSString *v = [[kv substringFromIndex:7] stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
+        v = v.stringByRemovingPercentEncoding;
+        NSData *raw = [[NSData alloc] initWithBase64EncodedString:v options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        if (!raw.length) return nil;
+        NSData *pt = SMUTEADecrypt(raw);
+        NSString *str = [[NSString alloc] initWithData:pt encoding:NSUTF8StringEncoding];
+        str = [str stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\0\n "]];
+        SMULog(@"   portal request plaintext: %@", str);
+        NSData *j = [str dataUsingEncoding:NSUTF8StringEncoding];
+        id o = j ? [NSJSONSerialization JSONObjectWithData:j options:0 error:nil] : nil;
+        return [o isKindOfClass:[NSDictionary class]] ? o : nil;
+    }
+    return nil;
+}
+
+// Ответ портала: режим portal_resp_mode в smu_mock.json (0 — обычный JSON, 1 — base64(XXTEA B) [по умолчанию],
+// 2 — base64(TEA A)).
+static SMUResponse *SMUPortalResponse(id obj) {
+    NSData *j = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
+    id m = SMUConfig()[@"portal_resp_mode"];
+    NSInteger mode = [m isKindOfClass:[NSNumber class]] ? [m integerValue] : 1;
+    if (mode == 0) return SMUMakeResponse(200, @"application/json; charset=utf-8", j);
+    NSData *enc = mode == 2 ? SMUTEAEncrypt(j) : SMUXXTEAEncrypt(j);
+    NSData *b64 = [[enc base64EncodedStringWithOptions:0] dataUsingEncoding:NSUTF8StringEncoding];
+    SMULog(@"   portal response mode %ld, %lu B", (long)mode, (unsigned long)b64.length);
+    return SMUMakeResponse(200, @"text/plain; charset=utf-8", b64);
+}
+
 // Заглушка для проверки соединения / профиля (GenericXPlayer_v1.php и любые непонятные запросы).
 // ВНИМАНИЕ: реальный формат ответа оригинального сервера мне неизвестен, это предположение.
 // Поля можно переопределить через "stub" в smu_mock.json.
@@ -264,6 +354,14 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     // Тела запросов зашифрованы (encrypt=&params=...), формат ответов игры неизвестен — отдаём сохранённые файлы
     // как есть и пишем в лог, что ответила игра, чтобы уточнить на следующем шаге.
     {
+        NSDictionary *preq = [lp containsString:@"/api/v"] ? SMUDecodePortalBody(body, query) : nil;
+        if ([lp hasSuffix:@"/validation/rankup.php"]) {
+            NSMutableDictionary *doc = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
+            NSDictionary *pr = [[SMUProfile shared] purchaseItem:@"Consumable_Rankup"];
+            SMULog(@"   -> portal RankUp spider=%@ free=%@ -> %@", preq[@"spider_id"], preq[@"is_free"], pr[@"ok"]);
+            doc[@"status"] = @0;
+            return SMUPortalResponse(doc);
+        }
         NSString *pf = nil;
         if ([lp hasSuffix:@"/portaldata/getgamedata.php"])          pf = @"special_missions.json";
         else if ([lp hasSuffix:@"/portaldata/getevents.php"])       pf = @"events.json";
@@ -277,17 +375,17 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             SMULog(@"   -> portal inventory (%@)", lp.lastPathComponent);
             // Игра разбирает ответ как документ профиля (ключи _config_version, _inventory, _pending_rewards,
             // _srequests, total_spent … — как в start.json). Отдаём его с актуальным балансом; письмо — один раз.
-            return SMUJSONResponse([[SMUProfile shared] startDocumentConsumingMail:YES]);
+            return SMUPortalResponse([[SMUProfile shared] startDocumentConsumingMail:YES]);
         }
         if ([lp hasSuffix:@"/messages/inboxrequest.php"]) {
             SMULog(@"   -> portal inbox");
             NSDictionary *st = [[SMUProfile shared] startDocumentConsumingMail:YES];
-            return SMUJSONResponse(@{@"status": @0, @"messages": st[@"_mail"] ?: @[]});
+            return SMUPortalResponse(@{@"status": @0, @"messages": st[@"_mail"] ?: @[]});
         }
         if ([lp containsString:@"/validation/"] || [lp containsString:@"/infinitemode/"] ||
             [lp containsString:@"/alliances/"]) {
             SMULog(@"   -> portal action -> profile document (%@)", lp.lastPathComponent);
-            return SMUJSONResponse([[SMUProfile shared] startDocumentConsumingMail:NO]);
+            return SMUPortalResponse([[SMUProfile shared] startDocumentConsumingMail:NO]);
         }
         if ([lp containsString:@"ingamenews.php"] || [lp containsString:@"iphoneloading.php"]) {
             SMULog(@"   -> news/loading empty");
