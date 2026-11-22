@@ -375,9 +375,9 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSDictionary *pr = [[SMUProfile shared] purchaseItem:@"Consumable_Rankup"];
             SMULog(@"   -> portal RankUp spider=%@ free=%@ -> %@", preq[@"spider_id"], preq[@"is_free"], pr[@"ok"]);
             // Игра падает на ответе RankUp с полным документом профиля. Режимы (smu_mock.json, "rankup_mode"):
-            // 0 — только {"success":true}, 1 — success + seshat (профиль, по умолчанию), 2 — success:false.
+            // 0 — только {"success":true} (по умолчанию), 1 — success + seshat (профиль), 2 — success:false.
             id rm = SMUConfig()[@"rankup_mode"];
-            NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 1;
+            NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 0;
             SMULog(@"   -> RankUp response mode %ld", (long)rmode);
             if (rmode == 1) return SMUPortalReply(preq, doc, nil);
             if (rmode == 2) {
@@ -405,7 +405,12 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         if ([lp hasSuffix:@"/messages/inboxrequest.php"]) {
             SMULog(@"   -> portal inbox");
             NSDictionary *st = [[SMUProfile shared] startDocumentConsumingMail:YES];
-            return SMUPortalReply(preq, nil, @{@"status": @0, @"messages": st[@"_mail"] ?: @[]});
+            // Формат писем игры неизвестен, а ответ с «messages» ронял игру при запуске — письма не отдаём
+            // (ключ "inbox_messages": true в smu_mock.json включает старое поведение для опытов).
+            id im = SMUConfig()[@"inbox_messages"];
+            if ([im isKindOfClass:[NSNumber class]] && [im boolValue])
+                return SMUPortalReply(preq, nil, @{@"status": @0, @"messages": st[@"_mail"] ?: @[]});
+            return SMUPortalReply(preq, nil, nil);
         }
         if ([lp containsString:@"/validation/"] || [lp containsString:@"/infinitemode/"] ||
             [lp containsString:@"/alliances/"]) {
