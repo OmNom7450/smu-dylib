@@ -390,10 +390,18 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSDictionary *pr = [[SMUProfile shared] purchaseItem:@"Consumable_Rankup"];
             SMULog(@"   -> portal RankUp spider=%@ free=%@ -> %@", preq[@"spider_id"], preq[@"is_free"], pr[@"ok"]);
             // Игра падает на ответе RankUp с полным документом профиля. Режимы (smu_mock.json, "rankup_mode"):
-            // 3 — старый безопасный формат без success (по умолчанию), 0 — только {"success":true}, 1 — success + seshat (профиль), 2 — success:false.
+            // 4 — {"success":1} целым числом (по умолчанию), 3 — старый безопасный формат без success, 0 — только {"success":true}, 1 — success + seshat (профиль), 2 — success:false.
             id rm = SMUConfig()[@"rankup_mode"];
-            NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 3;
+            NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 4;
             SMULog(@"   -> RankUp response mode %ld", (long)rmode);
+            if (rmode == 4) {
+                // Разбор обработчика ответов (0x1005a76d8): флаг успеха берётся из "success" ТОЛЬКО если это
+                // целое число (булево true не засчитывается), поэтому отдаём 1, а не true. Подъём ранга и списание
+                // игра затем делает у себя локально (колбэк RankUp 0x100562fd0).
+                NSMutableDictionary *o4 = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @1}];
+                if (preq[@"srequestID"]) o4[@"srequestID"] = preq[@"srequestID"];
+                return SMUPortalResponseRaw(o4);
+            }
             if (rmode == 1) {
                 NSMutableDictionary *d1 = [doc mutableCopy]; [d1 removeObjectForKey:@"_mail"];
                 NSMutableDictionary *o1 = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @YES, @"seshat": d1}];
