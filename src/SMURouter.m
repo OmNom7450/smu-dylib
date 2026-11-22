@@ -397,6 +397,19 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             id rm = SMUConfig()[@"rankup_mode"];
             NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 4;
             SMULog(@"   -> RankUp response mode %ld", (long)rmode);
+            if (rmode >= 5 && rmode <= 7) {
+                // Опыты с наградами. Из разбора 0x1005a7808/0x100590da8/0x10057c3f8: в ответе верхнего уровня
+                // может быть "processedRewards": список наград {"item":<имя>,"Amount":<число>}; игра выдаёт их по имени,
+                // а имена "rankup_costume"/"levelup_costume" обрабатываются особо. Какой вариант применяет ранг — неизвестно.
+                NSString *sid = [preq[@"spider_id"] isKindOfClass:[NSString class]] ? preq[@"spider_id"] : @"";
+                NSArray *rw = rmode == 5 ? @[@{@"item": sid, @"Amount": @1}]
+                            : rmode == 6 ? @[@{@"item": @"rankup_costume", @"Amount": @1}]
+                                         : @[@{@"item": @"rankup_costume", @"Amount": @1, @"costume": sid}];
+                NSMutableDictionary *o5 = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @1, @"processedRewards": rw}];
+                if (preq[@"srequestID"]) o5[@"srequestID"] = @[preq[@"srequestID"]];
+                SMULog(@"   -> RankUp reward variant %ld: %@", (long)rmode, rw);
+                return SMUPortalResponseRaw(o5);
+            }
             if (rmode == 4) {
                 // Разбор обработчика ответов (0x1005a76d8): флаг успеха берётся из "success" ТОЛЬКО если это
                 // целое число (булево true не засчитывается), поэтому отдаём 1, а не true. Подъём ранга и списание
