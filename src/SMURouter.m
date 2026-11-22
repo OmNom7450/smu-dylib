@@ -153,6 +153,11 @@ static SMUResponse *SMUPortalReply(NSDictionary *preq, NSDictionary *doc, NSDict
     NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:extra ?: @{}];
     o[@"success"] = @YES;
     if (preq[@"srequestID"]) o[@"srequestID"] = preq[@"srequestID"];
+    // Профиль в seshat игра применяет, и с ним она периодически падает (опросы альянса, RankUp, старт).
+    // Пока заглушка: профиль в ответах не отдаём. Включить обратно: "portal_seshat": true в smu_mock.json.
+    id ps = SMUConfig()[@"portal_seshat"];
+    if (doc && ![ps isKindOfClass:[NSNumber class]]) doc = nil;
+    if (doc && ![ps boolValue]) doc = nil;
     if (doc) {
         // «_mail» — наш собственный ключ (не из формата игры), игра на нём падает: в seshat не отдаём.
         NSMutableDictionary *d = [doc mutableCopy];
@@ -379,7 +384,12 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             id rm = SMUConfig()[@"rankup_mode"];
             NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 0;
             SMULog(@"   -> RankUp response mode %ld", (long)rmode);
-            if (rmode == 1) return SMUPortalReply(preq, doc, nil);
+            if (rmode == 1) {
+                NSMutableDictionary *d1 = [doc mutableCopy]; [d1 removeObjectForKey:@"_mail"];
+                NSMutableDictionary *o1 = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @YES, @"seshat": d1}];
+                if (preq[@"srequestID"]) o1[@"srequestID"] = preq[@"srequestID"];
+                return SMUPortalResponseRaw(o1);
+            }
             if (rmode == 2) {
                 NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @NO, @"error": @1}];
                 if (preq[@"srequestID"]) e[@"srequestID"] = preq[@"srequestID"];
