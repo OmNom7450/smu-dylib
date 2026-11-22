@@ -146,7 +146,17 @@ static NSDictionary *SMUDecodePortalBody(NSData *body, NSString *query) {
 
 // Ответ портала: режим portal_resp_mode в smu_mock.json (0 — обычный JSON, 1 — base64(XXTEA B) [по умолчанию],
 // 2 — base64(TEA A)).
-static SMUResponse *SMUPortalResponse(id obj) {
+static SMUResponse *SMUPortalResponseRaw(id obj);
+// Общая оболочка ответа портала (разобрана по обработчику 0x1005a76d8): {"success":true,"srequestID":<эхо>,
+// "seshat":<документ профиля>}. Раньше документ профиля отдавался «голым», поэтому игра его не применяла.
+static SMUResponse *SMUPortalReply(NSDictionary *preq, NSDictionary *doc, NSDictionary *extra) {
+    NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:extra ?: @{}];
+    o[@"success"] = @YES;
+    if (preq[@"srequestID"]) o[@"srequestID"] = preq[@"srequestID"];
+    if (doc) o[@"seshat"] = doc;
+    return SMUPortalResponseRaw(o);
+}
+static SMUResponse *SMUPortalResponseRaw(id obj) {
     NSData *j = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
     id m = SMUConfig()[@"portal_resp_mode"];
     NSInteger mode = [m isKindOfClass:[NSNumber class]] ? [m integerValue] : 1;
@@ -359,8 +369,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSMutableDictionary *doc = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
             NSDictionary *pr = [[SMUProfile shared] purchaseItem:@"Consumable_Rankup"];
             SMULog(@"   -> portal RankUp spider=%@ free=%@ -> %@", preq[@"spider_id"], preq[@"is_free"], pr[@"ok"]);
-            doc[@"status"] = @0;
-            return SMUPortalResponse(doc);
+            return SMUPortalReply(preq, doc, @{@"status": @0});
         }
         NSString *pf = nil;
         if ([lp hasSuffix:@"/portaldata/getgamedata.php"])          pf = @"special_missions.json";
@@ -375,17 +384,17 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             SMULog(@"   -> portal inventory (%@)", lp.lastPathComponent);
             // Игра разбирает ответ как документ профиля (ключи _config_version, _inventory, _pending_rewards,
             // _srequests, total_spent … — как в start.json). Отдаём его с актуальным балансом; письмо — один раз.
-            return SMUPortalResponse([[SMUProfile shared] startDocumentConsumingMail:YES]);
+            return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:YES], nil);
         }
         if ([lp hasSuffix:@"/messages/inboxrequest.php"]) {
             SMULog(@"   -> portal inbox");
             NSDictionary *st = [[SMUProfile shared] startDocumentConsumingMail:YES];
-            return SMUPortalResponse(@{@"status": @0, @"messages": st[@"_mail"] ?: @[]});
+            return SMUPortalReply(preq, st, @{@"status": @0, @"messages": st[@"_mail"] ?: @[]});
         }
         if ([lp containsString:@"/validation/"] || [lp containsString:@"/infinitemode/"] ||
             [lp containsString:@"/alliances/"]) {
             SMULog(@"   -> portal action -> profile document (%@)", lp.lastPathComponent);
-            return SMUPortalResponse([[SMUProfile shared] startDocumentConsumingMail:NO]);
+            return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], nil);
         }
         if ([lp containsString:@"ingamenews.php"] || [lp containsString:@"iphoneloading.php"]) {
             SMULog(@"   -> news/loading empty");
