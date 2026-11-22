@@ -144,7 +144,7 @@ static NSDictionary *SMUDecodePortalBody(NSData *body, NSString *query) {
     return nil;
 }
 
-// Ответ портала: режим portal_resp_mode в smu_mock.json (0 — обычный JSON, 1 — base64(XXTEA B) [по умолчанию],
+// Ответ портала: режим portal_resp_mode в smu_mock.json (0 — обычный JSON [по умолчанию: в запросе "encrypt=" пустой, обработчик разбирает тело ответа как JSON], 1 — base64(XXTEA B),
 // 2 — base64(TEA A)).
 static SMUResponse *SMUPortalResponseRaw(id obj);
 // Общая оболочка ответа портала (разобрана по обработчику 0x1005a76d8): {"success":true,"srequestID":<эхо>,
@@ -179,7 +179,7 @@ static SMUResponse *SMUPortalReply(NSDictionary *preq, NSDictionary *doc, NSDict
 static SMUResponse *SMUPortalResponseRaw(id obj) {
     NSData *j = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
     id m = SMUConfig()[@"portal_resp_mode"];
-    NSInteger mode = [m isKindOfClass:[NSNumber class]] ? [m integerValue] : 1;
+    NSInteger mode = [m isKindOfClass:[NSNumber class]] ? [m integerValue] : 0;
     if (mode == 0) return SMUMakeResponse(200, @"application/json; charset=utf-8", j);
     NSData *enc = mode == 2 ? SMUTEAEncrypt(j) : SMUXXTEAEncrypt(j);
     NSData *b64 = [[enc base64EncodedStringWithOptions:0] dataUsingEncoding:NSUTF8StringEncoding];
