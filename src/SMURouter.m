@@ -150,6 +150,16 @@ static SMUResponse *SMUPortalResponseRaw(id obj);
 // Общая оболочка ответа портала (разобрана по обработчику 0x1005a76d8): {"success":true,"srequestID":<эхо>,
 // "seshat":<документ профиля>}. Раньше документ профиля отдавался «голым», поэтому игра его не применяла.
 static SMUResponse *SMUPortalReply(NSDictionary *preq, NSDictionary *doc, NSDictionary *extra) {
+    // По умолчанию — «старый» безопасный формат (как в сборках, где игра не падала): документ профиля без
+    // обёртки и без "success". Ответ с "success":true заставляет игру разбирать данные альянса/ранга, которых
+    // у нас нет, и она падает. Обёртка включается ключом "portal_envelope": true в smu_mock.json.
+    id pe = SMUConfig()[@"portal_envelope"];
+    if (![pe isKindOfClass:[NSNumber class]] || ![pe boolValue]) {
+        NSMutableDictionary *l = doc ? [doc mutableCopy] : [NSMutableDictionary dictionary];
+        [l removeObjectForKey:@"_mail"];
+        if (extra) [l addEntriesFromDictionary:extra];
+        return SMUPortalResponseRaw(l);
+    }
     NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:extra ?: @{}];
     o[@"success"] = @YES;
     if (preq[@"srequestID"]) o[@"srequestID"] = preq[@"srequestID"];
@@ -380,9 +390,9 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSDictionary *pr = [[SMUProfile shared] purchaseItem:@"Consumable_Rankup"];
             SMULog(@"   -> portal RankUp spider=%@ free=%@ -> %@", preq[@"spider_id"], preq[@"is_free"], pr[@"ok"]);
             // Игра падает на ответе RankUp с полным документом профиля. Режимы (smu_mock.json, "rankup_mode"):
-            // 0 — только {"success":true} (по умолчанию), 1 — success + seshat (профиль), 2 — success:false.
+            // 3 — старый безопасный формат без success (по умолчанию), 0 — только {"success":true}, 1 — success + seshat (профиль), 2 — success:false.
             id rm = SMUConfig()[@"rankup_mode"];
-            NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 0;
+            NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 3;
             SMULog(@"   -> RankUp response mode %ld", (long)rmode);
             if (rmode == 1) {
                 NSMutableDictionary *d1 = [doc mutableCopy]; [d1 removeObjectForKey:@"_mail"];
@@ -395,7 +405,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 if (preq[@"srequestID"]) e[@"srequestID"] = preq[@"srequestID"];
                 return SMUPortalResponseRaw(e);
             }
-            return SMUPortalReply(preq, nil, nil);
+            return SMUPortalReply(preq, doc, nil);  // по умолчанию — «старый» безопасный формат
         }
         NSString *pf = nil;
         if ([lp hasSuffix:@"/portaldata/getgamedata.php"])          pf = @"special_missions.json";
@@ -420,7 +430,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             id im = SMUConfig()[@"inbox_messages"];
             if ([im isKindOfClass:[NSNumber class]] && [im boolValue])
                 return SMUPortalReply(preq, nil, @{@"status": @0, @"messages": st[@"_mail"] ?: @[]});
-            return SMUPortalReply(preq, nil, nil);
+            return SMUPortalReply(preq, nil, @{@"status": @0, @"messages": @[]});
         }
         if ([lp containsString:@"/validation/"] || [lp containsString:@"/infinitemode/"] ||
             [lp containsString:@"/alliances/"]) {
