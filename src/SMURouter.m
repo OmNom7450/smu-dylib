@@ -456,6 +456,14 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 return SMUPortalReply(preq, nil, @{@"status": @0, @"messages": st[@"_mail"] ?: @[]});
             return SMUPortalReply(preq, nil, @{@"status": @0, @"messages": @[]});
         }
+        if ([lp hasSuffix:@"/validation/consumeenergy.php"]) {
+            // Вход в уровень: игра шлёт {spiders:[...], stamina:N, srequestID} и ждёт подтверждения списания энергии.
+            // Как и у RankUp, подтверждением служит {"success":1 (целое число), "srequestID":[id]}.
+            SMULog(@"   -> portal ConsumeEnergy stamina=%@ spiders=%@ -> success:1", preq[@"stamina"], preq[@"spiders"]);
+            NSMutableDictionary *r = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
+            if (preq[@"srequestID"]) r[@"srequestID"] = @[preq[@"srequestID"]];
+            return SMUPortalResponseRaw(r);
+        }
         if ([lp containsString:@"/validation/"] || [lp containsString:@"/infinitemode/"] ||
             [lp containsString:@"/alliances/"]) {
             SMULog(@"   -> portal action -> profile document (%@)", lp.lastPathComponent);
