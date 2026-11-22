@@ -369,7 +369,18 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSMutableDictionary *doc = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
             NSDictionary *pr = [[SMUProfile shared] purchaseItem:@"Consumable_Rankup"];
             SMULog(@"   -> portal RankUp spider=%@ free=%@ -> %@", preq[@"spider_id"], preq[@"is_free"], pr[@"ok"]);
-            return SMUPortalReply(preq, doc, @{@"status": @0});
+            // Игра падает на ответе RankUp с полным документом профиля. Режимы (smu_mock.json, "rankup_mode"):
+            // 0 — только {"success":true} (по умолчанию), 1 — success + seshat (профиль), 2 — success:false.
+            id rm = SMUConfig()[@"rankup_mode"];
+            NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 0;
+            SMULog(@"   -> RankUp response mode %ld", (long)rmode);
+            if (rmode == 1) return SMUPortalReply(preq, doc, @{@"status": @0});
+            if (rmode == 2) {
+                NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @NO, @"error": @1}];
+                if (preq[@"srequestID"]) e[@"srequestID"] = preq[@"srequestID"];
+                return SMUPortalResponseRaw(e);
+            }
+            return SMUPortalReply(preq, nil, nil);
         }
         NSString *pf = nil;
         if ([lp hasSuffix:@"/portaldata/getgamedata.php"])          pf = @"special_missions.json";
