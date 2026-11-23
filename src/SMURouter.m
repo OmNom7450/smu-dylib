@@ -177,6 +177,57 @@ static BOOL SMURead(uintptr_t addr, void *buf, size_t len) {
     vm_size_t got = 0;
     return vm_read_overwrite(mach_task_self(), (vm_address_t)addr, len, (vm_address_t)buf, &got) == KERN_SUCCESS && got == len;
 }
+
+// ---- Поиск значений в памяти игры (для баланса пузырьков и командной силы) ----
+// Файл Documents/smu_scan.txt: строки "int 17288" или "float 11.0". При следующем запросе портала dylib ищет значение в
+// записываемой памяти процесса, пишет в лог число совпадений и адреса (после первого поиска следующие сужают набор:
+// измени значение в игре, напиши новое число в файл — останутся адреса, где значение изменилось). Файл после разбора
+// переименовывается в smu_scan.done.
+static NSMutableArray<NSNumber *> *gScanCand = nil;
+static BOOL gScanIsFloat = NO;
+static void SMUScanIfRequested(void) {
+    NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *fp = [dir stringByAppendingPathComponent:@"smu_scan.txt"];
+    NSString *txt = [NSString stringWithContentsOfFile:fp encoding:NSUTF8StringEncoding error:nil];
+    if (!txt) return;
+    [[NSFileManager defaultManager] removeItemAtPath:[dir stringByAppendingPathComponent:@"smu_scan.done"] error:nil];
+    [[NSFileManager defaultManager] moveItemAtPath:fp toPath:[dir stringByAppendingPathComponent:@"smu_scan.done"] error:nil];
+    NSArray *w = [[txt stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if (w.count < 2) { SMULog(@"   -> scan: неверный формат файла (нужно: int N или float F)"); return; }
+    BOOL isF = [[w[0] lowercaseString] isEqualToString:@"float"];
+    int32_t iv = (int32_t)[w[1] integerValue]; float fv = [w[1] floatValue];
+    uint32_t bits; if (isF) memcpy(&bits, &fv, 4); else memcpy(&bits, &iv, 4);
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    NSMutableArray *hits = [NSMutableArray array];
+    if (gScanCand && gScanIsFloat == isF) {
+        for (NSNumber *n in gScanCand) { uint32_t v = 0; if (SMURead((uintptr_t)n.unsignedLongLongValue, &v, 4) && v == bits) [hits addObject:n]; }
+        SMULog(@"   -> scan %@ %@: из %lu адресов осталось %lu", w[0], w[1], (unsigned long)gScanCand.count, (unsigned long)hits.count);
+    } else {
+        vm_address_t addr = 0;
+        while (hits.count < 200000) {
+            vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+            if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
+                const uint8_t *base = (const uint8_t *)addr; size_t chunk = 1 << 20;
+                uint8_t *buf = malloc(chunk);
+                for (size_t off = 0; off < size; off += chunk) {
+                    size_t n = MIN(chunk, size - off); vm_size_t got = 0;
+                    if (vm_read_overwrite(mach_task_self(), (vm_address_t)(base + off), n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
+                    for (size_t i = 0; i + 4 <= got; i += 4) { if (*(uint32_t *)(buf + i) == bits) [hits addObject:@((unsigned long long)((uintptr_t)base + off + i))]; }
+                }
+                free(buf);
+            }
+            addr += size;
+        }
+        SMULog(@"   -> scan %@ %@: найдено %lu адресов", w[0], w[1], (unsigned long)hits.count);
+    }
+    gScanCand = hits; gScanIsFloat = isF;
+    NSUInteger lim = MIN((NSUInteger)40, hits.count);
+    for (NSUInteger i = 0; i < lim; i++) {
+        uintptr_t a = (uintptr_t)[hits[i] unsignedLongLongValue];
+        SMULog(@"      0x%lx (образ%+ld)", (unsigned long)a, (long)(a - (uintptr_t)slide));
+    }
+}
 // Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
 static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
@@ -489,6 +540,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     // как есть и пишем в лог, что ответила игра, чтобы уточнить на следующем шаге.
     {
         NSDictionary *preq = [lp containsString:@"/api/v"] ? SMUDecodePortalBody(body, query) : nil;
+        if (preq) SMUScanIfRequested();
         if ([lp hasSuffix:@"/common/backup.php"] && [preq[@"data"] isKindOfClass:[NSDictionary class]]) {
             // Глубокая изменяемая копия состояния игрока для проверки апгрейдов.
             NSData *bd = [NSJSONSerialization dataWithJSONObject:preq[@"data"] options:0 error:nil];
