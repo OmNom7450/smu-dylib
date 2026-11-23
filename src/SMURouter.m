@@ -190,6 +190,7 @@ static uintptr_t gCoinAddr = 0, gPowerAddr = 0;   // адреса, зафикс�
 static void SMUScanIfRequested(BOOL autoMode) {
     NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *fp = [dir stringByAppendingPathComponent:@"smu_scan.txt"];
+    BOOL autoCoins = NO;
     NSString *txt = [NSString stringWithContentsOfFile:fp encoding:NSUTF8StringEncoding error:nil];
     if (txt) {
         [[NSFileManager defaultManager] removeItemAtPath:[dir stringByAppendingPathComponent:@"smu_scan.done"] error:nil];
@@ -198,7 +199,11 @@ static void SMUScanIfRequested(BOOL autoMode) {
         // Автоматический поиск при первом апгрейде: баланс пузырьков с экрана (17288) — переопределяется ключом "scan_coins".
         gScanAutoDone = YES;
         id sc = SMUConfig()[@"scan_coins"];
-        txt = [NSString stringWithFormat:@"int %ld", [sc isKindOfClass:[NSNumber class]] ? (long)[sc integerValue] : 17288L];
+        long cv = [sc isKindOfClass:[NSNumber class]] ? (long)[sc integerValue] : 17288L;
+        NSString *saved = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"smu_coins.txt"] encoding:NSUTF8StringEncoding error:nil];
+        if (saved.integerValue > 0) cv = (long)saved.integerValue;   // последний известный баланс после наших списаний
+        txt = [NSString stringWithFormat:@"coins %ld", cv];
+        autoCoins = YES;
     } else return;
     NSArray *w = [[txt stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
     if (w.count < 2) { SMULog(@"   -> scan: неверный формат файла (нужно: int N или float F)"); return; }
@@ -231,6 +236,16 @@ static void SMUScanIfRequested(BOOL autoMode) {
         SMULog(@"   -> scan %@ %@: найдено %lu адресов", w[0], w[1], (unsigned long)hits.count);
     }
     gScanCand = hits; gScanIsFloat = isF;
+    if (autoCoins && hits.count > 1) {
+        // В двух запусках подряд баланс лежал в записи с одинаковым окружением: [.., 1, -1902721984, 1, БАЛАНС, ..].
+        NSMutableArray *sig = [NSMutableArray array];
+        for (NSNumber *n in hits) {
+            int32_t nb[4] = {0};
+            if (SMURead((uintptr_t)n.unsignedLongLongValue - 12, nb, 12) && nb[0] == 1 && nb[1] == -1902721984 && nb[2] == 1) [sig addObject:n];
+        }
+        SMULog(@"   -> scan: по сигнатуре записи подходит %lu из %lu", (unsigned long)sig.count, (unsigned long)hits.count);
+        if (sig.count == 1) hits = sig;
+    }
     if (hits.count == 1 && ([kind isEqualToString:@"coins"] || [kind isEqualToString:@"power"])) {
         uintptr_t a = (uintptr_t)[hits[0] unsignedLongLongValue];
         if ([kind isEqualToString:@"coins"]) gCoinAddr = a; else gPowerAddr = a;
@@ -290,7 +305,9 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     *(int32_t *)(obj + 0x14) = ncards;
     *(int32_t *)(obj + 0x18) = nrank;
     *(float *)(obj + 0x28) = nmult;
-    if (haveLive) { *(int32_t *)gCoinAddr = liveCoins - needM; SMULog(@"   -> пузырьки: %d -> %d", liveCoins, liveCoins - needM); }
+    if (haveLive) { *(int32_t *)gCoinAddr = liveCoins - needM;
+        { NSString *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+          [[NSString stringWithFormat:@"%d", liveCoins - needM] writeToFile:[d stringByAppendingPathComponent:@"smu_coins.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil]; } SMULog(@"   -> пузырьки: %d -> %d", liveCoins, liveCoins - needM); }
     float pw = 0;
     if (gPowerAddr && SMURead(gPowerAddr, &pw, 4)) { *(float *)gPowerAddr = pw + 1.0f; SMULog(@"   -> командная сила: %.1f -> %.1f", pw, pw + 1.0f); }
     SMULog(@"   -> RankUp в памяти игры: ранг %d->%d, x%.1f->x%.1f, карты %d->%d", rank, nrank, mult, nmult, cards, ncards);
