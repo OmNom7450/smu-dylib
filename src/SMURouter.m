@@ -165,6 +165,39 @@ static NSDictionary *SMURankRule(NSInteger rank) {
     if (rank == 2) return @{@"cards": @200, @"coins": @300};
     return nil;
 }
+
+// ---- Применение апгрейда прямо в памяти игры ----
+// Из разбора бинарника: обработчик кнопки «Повышение рейтинга» (0x10055f244) берёт выбранный костюм как
+// *( *(menu+0x528) + 0x10 ), где menu = глобальная переменная 0x101bae630. В объекте костюма: +0x10 — карты (int),
+// +0x18 — ранг (int, сеттер 0x100792050), +0x28 — множитель (float, сеттер 0x100792068). Ветка туториала в том же обработчике
+// сама ставит ранг 2 и множитель 3.0, т.е. игра меняет эти поля именно так. Адреса считаются от слайда основного образа.
+#import <mach/mach.h>
+#import <mach-o/dyld.h>
+static BOOL SMURead(uintptr_t addr, void *buf, size_t len) {
+    vm_size_t got = 0;
+    return vm_read_overwrite(mach_task_self(), (vm_address_t)addr, len, (vm_address_t)buf, &got) == KERN_SUCCESS && got == len;
+}
+static NSString *SMUApplyRankUpInGame(void) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    uintptr_t menu = 0, holder = 0, obj = 0;
+    if (!SMURead(0x101bae630 + slide, &menu, 8) || !menu) return @"меню не найдено";
+    if (!SMURead(menu + 0x528, &holder, 8) || !holder) return @"нет выбранного костюма (holder)";
+    if (!SMURead(holder + 0x10, &obj, 8) || !obj) return @"нет выбранного костюма (obj)";
+    int32_t cards = 0, rank = 0; float mult = 0;
+    if (!SMURead(obj + 0x10, &cards, 4) || !SMURead(obj + 0x18, &rank, 4) || !SMURead(obj + 0x28, &mult, 4)) return @"объект костюма недоступен";
+    if (rank < 1 || rank > 3 || mult < 1.0f || mult > 10.0f || cards < 0 || cards > 100000)
+        return [NSString stringWithFormat:@"странные значения (ранг %d, x%.2f, карты %d) — не трогаю", rank, mult, cards];
+    if (rank >= 3) return @"костюм уже на максимальном ранге (3)";
+    NSDictionary *rule = SMURankRule(rank);
+    int32_t need = rule ? (int32_t)[rule[@"cards"] integerValue] : 0;
+    int32_t nrank = rank + 1, ncards = cards > need ? cards - need : 0;
+    float nmult = mult + 1.0f;
+    *(int32_t *)(obj + 0x10) = ncards;
+    *(int32_t *)(obj + 0x18) = nrank;
+    *(float *)(obj + 0x28) = nmult;
+    SMULog(@"   -> RankUp в памяти игры: ранг %d->%d, x%.1f->x%.1f, карты %d->%d (obj=0x%lx)", rank, nrank, mult, nmult, cards, ncards, (unsigned long)obj);
+    return nil;
+}
 // Возвращает nil, если апгрейд разрешён (и применяет его к сохранённому состоянию), иначе — причину отказа.
 static NSString *SMUCheckAndApplyRankUp(NSString *sid) {
     NSMutableDictionary *inv = gSMUBackup[@"Inventory"], *prof = gSMUBackup[@"Profile"];
@@ -443,7 +476,12 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             SMULog(@"   -> backup stored: coins=%@", gSMUBackup[@"Profile"][@"Coins"]);
         }
         if ([lp hasSuffix:@"/validation/rankup.php"]) {
-            if ([preq[@"spider_id"] isKindOfClass:[NSString class]]) {
+            id ap = SMUConfig()[@"rankup_apply"];
+            if (![ap isKindOfClass:[NSNumber class]] || [ap boolValue]) {
+                NSString *err = SMUApplyRankUpInGame();
+                if (err) SMULog(@"   -> RankUp в памяти игры не применён: %@", err);
+            }
+            if (NO && [preq[@"spider_id"] isKindOfClass:[NSString class]]) {  // проверка ресурсов по Backup.php отключена
                 NSString *why = SMUCheckAndApplyRankUp(preq[@"spider_id"]);
                 if (why) {
                     SMULog(@"   -> RankUp ОТКАЗ: %@", why);
