@@ -186,6 +186,7 @@ static BOOL SMURead(uintptr_t addr, void *buf, size_t len) {
 static NSMutableArray<NSNumber *> *gScanCand = nil;
 static BOOL gScanIsFloat = NO;
 static BOOL gScanAutoDone = NO;
+static uintptr_t gCoinAddr = 0, gPowerAddr = 0;   // адреса, зафиксированные поиском (kind coins/power)
 static void SMUScanIfRequested(BOOL autoMode) {
     NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *fp = [dir stringByAppendingPathComponent:@"smu_scan.txt"];
@@ -201,7 +202,8 @@ static void SMUScanIfRequested(BOOL autoMode) {
     } else return;
     NSArray *w = [[txt stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
     if (w.count < 2) { SMULog(@"   -> scan: неверный формат файла (нужно: int N или float F)"); return; }
-    BOOL isF = [[w[0] lowercaseString] isEqualToString:@"float"];
+    NSString *kind = [w[0] lowercaseString];
+    BOOL isF = [kind isEqualToString:@"float"] || [kind isEqualToString:@"power"];
     int32_t iv = (int32_t)[w[1] integerValue]; float fv = [w[1] floatValue];
     uint32_t bits; if (isF) memcpy(&bits, &fv, 4); else memcpy(&bits, &iv, 4);
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
@@ -229,6 +231,11 @@ static void SMUScanIfRequested(BOOL autoMode) {
         SMULog(@"   -> scan %@ %@: найдено %lu адресов", w[0], w[1], (unsigned long)hits.count);
     }
     gScanCand = hits; gScanIsFloat = isF;
+    if (hits.count == 1 && ([kind isEqualToString:@"coins"] || [kind isEqualToString:@"power"])) {
+        uintptr_t a = (uintptr_t)[hits[0] unsignedLongLongValue];
+        if ([kind isEqualToString:@"coins"]) gCoinAddr = a; else gPowerAddr = a;
+        SMULog(@"   -> scan: адрес %@ зафиксирован: 0x%lx (образ%+ld)", kind, (unsigned long)a, (long)(a - (uintptr_t)slide));
+    }
     NSUInteger lim = MIN((NSUInteger)80, hits.count);
     for (NSUInteger i = 0; i < lim; i++) {
         uintptr_t a = (uintptr_t)[hits[i] unsignedLongLongValue];
@@ -258,23 +265,34 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
         if (refused) *refused = YES;
         return [NSString stringWithFormat:@"не хватает карт: %d/%d", cards, needC];
     }
-    // Пузырьки: баланс в памяти игры не найден, берём из последнего Backup.php (если он приходил).
+    // Пузырьки: если адрес зафиксирован поиском (smu_scan.txt: "coins N"), проверяем и списываем прямо в памяти игры.
+    int32_t liveCoins = 0;
+    BOOL haveLive = gCoinAddr && SMURead(gCoinAddr, &liveCoins, 4);
+    if (haveLive) {
+        if (liveCoins < needM) {
+            if (refused) *refused = YES;
+            return [NSString stringWithFormat:@"не хватает пузырьков: %d/%d", liveCoins, needM];
+        }
+    }
     NSMutableDictionary *prof = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
-    if (prof) {
+    if (!haveLive && prof) {
         NSInteger coins = [prof[@"Coins"] integerValue];
         if (coins < needM) {
             if (refused) *refused = YES;
             return [NSString stringWithFormat:@"не хватает пузырьков: %ld/%d (по Backup.php)", (long)coins, needM];
         }
         prof[@"Coins"] = @(coins - needM);
-    } else {
-        SMULog(@"   -> пузырьки не проверены: Backup.php ещё не приходил");
+    } else if (!haveLive) {
+        SMULog(@"   -> пузырьки не проверены: адрес баланса не найден и Backup.php не приходил");
     }
     int32_t ncards = cards - needC, nrank = rank + 1;
     float nmult = mult + 1.0f;
     *(int32_t *)(obj + 0x14) = ncards;
     *(int32_t *)(obj + 0x18) = nrank;
     *(float *)(obj + 0x28) = nmult;
+    if (haveLive) { *(int32_t *)gCoinAddr = liveCoins - needM; SMULog(@"   -> пузырьки: %d -> %d", liveCoins, liveCoins - needM); }
+    float pw = 0;
+    if (gPowerAddr && SMURead(gPowerAddr, &pw, 4)) { *(float *)gPowerAddr = pw + 1.0f; SMULog(@"   -> командная сила: %.1f -> %.1f", pw, pw + 1.0f); }
     SMULog(@"   -> RankUp в памяти игры: ранг %d->%d, x%.1f->x%.1f, карты %d->%d", rank, nrank, mult, nmult, cards, ncards);
     return nil;
 }
