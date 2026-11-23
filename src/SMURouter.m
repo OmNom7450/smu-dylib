@@ -464,7 +464,14 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if (preq[@"srequestID"]) r[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(r);
         }
-        if ([lp containsString:@"/validation/"] || [lp containsString:@"/infinitemode/"] ||
+        if ([lp containsString:@"/validation/"]) {
+            // Остальные методы Validation (завершение уровня и т.п.) — тем же подтверждением {"success":1,"srequestID":[id]}.
+            SMULog(@"   -> portal validation %@ -> success:1 (params: %@)", lp.lastPathComponent, preq);
+            NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
+            if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
+            return SMUPortalResponseRaw(rv);
+        }
+        if ([lp containsString:@"/infinitemode/"] ||
             [lp containsString:@"/alliances/"]) {
             SMULog(@"   -> portal action -> profile document (%@)", lp.lastPathComponent);
             return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], nil);
