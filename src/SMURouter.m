@@ -186,7 +186,8 @@ static BOOL SMURead(uintptr_t addr, void *buf, size_t len) {
 static NSMutableArray<NSNumber *> *gScanCand = nil;
 static BOOL gScanIsFloat = NO;
 static BOOL gScanAutoDone = NO;
-static uintptr_t gCoinAddr = 0, gPowerAddr = 0;   // адреса, зафиксированные поиском (kind coins/power)
+static uintptr_t gCoinAddr = 0, gPowerAddr = 0;
+static int32_t gCoinExpected = 0;   // значение, которое было по адресу баланса при фиксации   // адреса, зафиксированные поиском (kind coins/power)
 static void SMUScanIfRequested(BOOL autoMode) {
     NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *fp = [dir stringByAppendingPathComponent:@"smu_scan.txt"];
@@ -248,7 +249,7 @@ static void SMUScanIfRequested(BOOL autoMode) {
     }
     if (hits.count == 1 && ([kind isEqualToString:@"coins"] || [kind isEqualToString:@"power"])) {
         uintptr_t a = (uintptr_t)[hits[0] unsignedLongLongValue];
-        if ([kind isEqualToString:@"coins"]) gCoinAddr = a; else gPowerAddr = a;
+        if ([kind isEqualToString:@"coins"]) { gCoinAddr = a; gCoinExpected = iv; } else gPowerAddr = a;
         SMULog(@"   -> scan: адрес %@ зафиксирован: 0x%lx (образ%+ld)", kind, (unsigned long)a, (long)(a - (uintptr_t)slide));
     }
     NSUInteger lim = MIN((NSUInteger)80, hits.count);
@@ -283,6 +284,11 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     // Пузырьки: если адрес зафиксирован поиском (smu_scan.txt: "coins N"), проверяем и списываем прямо в памяти игры.
     int32_t liveCoins = 0;
     BOOL haveLive = gCoinAddr && SMURead(gCoinAddr, &liveCoins, 4);
+    if (haveLive && liveCoins != gCoinExpected) {
+        // В прошлом логе по найденному адресу через секунду стояло 17 вместо 17288 — это не баланс. Такой адрес не используем.
+        SMULog(@"   -> адрес баланса не подтвердился: там %d, ожидалось %d — пузырьки не трогаю", liveCoins, gCoinExpected);
+        gCoinAddr = 0; haveLive = NO;
+    }
     if (haveLive) {
         if (liveCoins < needM) {
             if (refused) *refused = YES;
@@ -305,7 +311,7 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     *(int32_t *)(obj + 0x14) = ncards;
     *(int32_t *)(obj + 0x18) = nrank;
     *(float *)(obj + 0x28) = nmult;
-    if (haveLive) { *(int32_t *)gCoinAddr = liveCoins - needM;
+    if (haveLive) { *(int32_t *)gCoinAddr = liveCoins - needM; gCoinExpected = liveCoins - needM;
         { NSString *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
           [[NSString stringWithFormat:@"%d", liveCoins - needM] writeToFile:[d stringByAppendingPathComponent:@"smu_coins.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil]; } SMULog(@"   -> пузырьки: %d -> %d", liveCoins, liveCoins - needM); }
     float pw = 0;
