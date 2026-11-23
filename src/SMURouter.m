@@ -185,13 +185,20 @@ static BOOL SMURead(uintptr_t addr, void *buf, size_t len) {
 // переименовывается в smu_scan.done.
 static NSMutableArray<NSNumber *> *gScanCand = nil;
 static BOOL gScanIsFloat = NO;
-static void SMUScanIfRequested(void) {
+static BOOL gScanAutoDone = NO;
+static void SMUScanIfRequested(BOOL autoMode) {
     NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *fp = [dir stringByAppendingPathComponent:@"smu_scan.txt"];
     NSString *txt = [NSString stringWithContentsOfFile:fp encoding:NSUTF8StringEncoding error:nil];
-    if (!txt) return;
-    [[NSFileManager defaultManager] removeItemAtPath:[dir stringByAppendingPathComponent:@"smu_scan.done"] error:nil];
-    [[NSFileManager defaultManager] moveItemAtPath:fp toPath:[dir stringByAppendingPathComponent:@"smu_scan.done"] error:nil];
+    if (txt) {
+        [[NSFileManager defaultManager] removeItemAtPath:[dir stringByAppendingPathComponent:@"smu_scan.done"] error:nil];
+        [[NSFileManager defaultManager] moveItemAtPath:fp toPath:[dir stringByAppendingPathComponent:@"smu_scan.done"] error:nil];
+    } else if (autoMode && !gScanAutoDone) {
+        // Автоматический поиск при первом апгрейде: баланс пузырьков с экрана (17288) — переопределяется ключом "scan_coins".
+        gScanAutoDone = YES;
+        id sc = SMUConfig()[@"scan_coins"];
+        txt = [NSString stringWithFormat:@"int %ld", [sc isKindOfClass:[NSNumber class]] ? (long)[sc integerValue] : 17288L];
+    } else return;
     NSArray *w = [[txt stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
     if (w.count < 2) { SMULog(@"   -> scan: неверный формат файла (нужно: int N или float F)"); return; }
     BOOL isF = [[w[0] lowercaseString] isEqualToString:@"float"];
@@ -222,10 +229,12 @@ static void SMUScanIfRequested(void) {
         SMULog(@"   -> scan %@ %@: найдено %lu адресов", w[0], w[1], (unsigned long)hits.count);
     }
     gScanCand = hits; gScanIsFloat = isF;
-    NSUInteger lim = MIN((NSUInteger)40, hits.count);
+    NSUInteger lim = MIN((NSUInteger)80, hits.count);
     for (NSUInteger i = 0; i < lim; i++) {
         uintptr_t a = (uintptr_t)[hits[i] unsignedLongLongValue];
-        SMULog(@"      0x%lx (образ%+ld)", (unsigned long)a, (long)(a - (uintptr_t)slide));
+        int32_t nb[10] = {0}; SMURead(a - 16, nb, 40);
+        SMULog(@"      0x%lx (образ%+ld) соседи[-4..+5]: %d %d %d %d | %d | %d %d %d %d %d", (unsigned long)a, (long)(a - (uintptr_t)slide),
+               nb[0], nb[1], nb[2], nb[3], nb[4], nb[5], nb[6], nb[7], nb[8], nb[9]);
     }
 }
 // Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
@@ -540,7 +549,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     // как есть и пишем в лог, что ответила игра, чтобы уточнить на следующем шаге.
     {
         NSDictionary *preq = [lp containsString:@"/api/v"] ? SMUDecodePortalBody(body, query) : nil;
-        if (preq) SMUScanIfRequested();
+        if (preq) SMUScanIfRequested(NO);
         if ([lp hasSuffix:@"/common/backup.php"] && [preq[@"data"] isKindOfClass:[NSDictionary class]]) {
             // Глубокая изменяемая копия состояния игрока для проверки апгрейдов.
             NSData *bd = [NSJSONSerialization dataWithJSONObject:preq[@"data"] options:0 error:nil];
@@ -548,6 +557,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             SMULog(@"   -> backup stored: coins=%@", gSMUBackup[@"Profile"][@"Coins"]);
         }
         if ([lp hasSuffix:@"/validation/rankup.php"]) {
+            SMUScanIfRequested(YES);
             id ap = SMUConfig()[@"rankup_apply"];
             if (![ap isKindOfClass:[NSNumber class]] || [ap boolValue]) {
                 BOOL refused = NO;
