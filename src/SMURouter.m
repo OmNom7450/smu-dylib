@@ -159,7 +159,11 @@ static NSDictionary *SMURankRule(NSInteger rank) {
         id x = r[[NSString stringWithFormat:@"%ld", (long)rank]];
         if ([x isKindOfClass:[NSDictionary class]]) return x;
     }
-    return rank == 1 ? @{@"cards": @100, @"coins": @150} : nil;
+    // Обычная редкость (по экранам игры): ранг 1->2 — 100 карт и 150 пузырьков (x2->x3), ранг 2->3 — 200 карт и 300 пузырьков (x3->x4);
+    // ранг 3 (три звезды) — максимальный. Цены других редкостей неизвестны.
+    if (rank == 1) return @{@"cards": @100, @"coins": @150};
+    if (rank == 2) return @{@"cards": @200, @"coins": @300};
+    return nil;
 }
 // Возвращает nil, если апгрейд разрешён (и применяет его к сохранённому состоянию), иначе — причину отказа.
 static NSString *SMUCheckAndApplyRankUp(NSString *sid) {
@@ -176,6 +180,9 @@ static NSString *SMUCheckAndApplyRankUp(NSString *sid) {
         return [NSString stringWithFormat:@"не хватает: карты %ld/%ld, пузырьки %ld/%ld", (long)cards, (long)needC, (long)coins, (long)needM];
     parts[1] = @(cards - needC).stringValue;
     parts[2] = @(rank + 1).stringValue;
+    // Пятое поле начинается с множителя очков ("2.000000,846638503,20"): на ранге 1 он 2.0, на ранге 2 — 3.0 (экран показывает «X2 -> X3»).
+    { NSMutableArray *t = [[parts[4] componentsSeparatedByString:@","] mutableCopy];
+      if (t.count) { t[0] = [NSString stringWithFormat:@"%.6f", [t[0] doubleValue] + 1.0]; parts[4] = [t componentsJoinedByString:@","]; } }
     NSMutableDictionary *c = [inv[@"Costumes"] mutableCopy];
     c[sid] = [parts componentsJoinedByString:@":"];
     inv[@"Costumes"] = c;
