@@ -198,14 +198,12 @@ static SMUItemRarity SMUDetectSpiderRarity(NSString *spiderId, NSString *spec, f
     if ([combined containsString:@"rare"] && ![combined containsString:@"uncommon"]) return SMUItemRarityRare;
     if ([combined containsString:@"uncommon"] || [combined containsString:@"unc_"]) return SMUItemRarityUncommon;
 
-    // По умолчанию для базового сценария при ранге 1 и множителе около 2.0 считаем редкость обычной (Common).
     if (currentRank <= 1 && currentMult > 0.0f && currentMult <= 2.5f) {
         return SMUItemRarityCommon;
     }
     return SMUItemRarityCommon;
 }
 
-// Возвращает шаг повышения паучьей силы (множителя) и командной силы для заданной редкости и ранга.
 static void SMURarityPowerDeltas(SMUItemRarity rarity,
                                    NSInteger fromRank,
                                    float *outSpiderPowerDelta,
@@ -216,8 +214,6 @@ static void SMURarityPowerDeltas(SMUItemRarity rarity,
     NSString *rKey = SMURarityKey(rarity);
     NSString *rankKey = [NSString stringWithFormat:@"%ld", (long)fromRank];
 
-    // Переопределение через smu_mock.json:
-    // "rankup_power_deltas": { "common": { "1": { "spider": 1.0, "team": 1.0 } }, "rare": { "1": { "spider": ..., "team": ... } } }
     id cfgDeltas = SMUConfig()[@"rankup_power_deltas"];
     if ([cfgDeltas isKindOfClass:[NSDictionary class]]) {
         id byRarity = cfgDeltas[rKey] ?: cfgDeltas[[NSString stringWithFormat:@"%ld", (long)rarity]];
@@ -237,8 +233,6 @@ static void SMURarityPowerDeltas(SMUItemRarity rarity,
         }
     }
 
-    // Повышение на +1.0f применяется исключительно для обычной редкости (SMUItemRarityCommon).
-    // Для остальных редкостей линейный +1.0f не применяется, пока не заданы точные значения редкости.
     if (rarity == SMUItemRarityCommon) {
         spiderDelta = 1.0f;
         teamDelta = 1.0f;
@@ -296,63 +290,68 @@ static void SMUWriteCoinsPersistenceFile(long coins) {
     [val writeToFile:[d stringByAppendingPathComponent:@"smu_coins.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
-// Извлекает актуальный баланс пузырьков (Coins) из SMUProfile / gSMUBackup / smu_coins.txt / конфига.
-static long SMUResolveCurrentCoinsFromProfile(void) {
-    NSDictionary *snap = [[SMUProfile shared] snapshot];
-    NSArray *coinKeys = @[@"Coins", @"coins", @"Bubbles", @"bubbles", @"currency_coins", @"soft_currency"];
-    if ([snap isKindOfClass:[NSDictionary class]]) {
-        NSDictionary *prof = [snap[@"Profile"] isKindOfClass:[NSDictionary class]] ? snap[@"Profile"] : nil;
-        for (NSString *k in coinKeys) {
-            if ([prof[k] respondsToSelector:@selector(longValue)]) {
-                long v = [prof[k] longValue];
-                if (v >= 0) return v;
-            }
-            if ([snap[k] respondsToSelector:@selector(longValue)]) {
-                long v = [snap[k] longValue];
-                if (v >= 0) return v;
-            }
-        }
-        NSDictionary *doc = [snap[@"startDocument"] isKindOfClass:[NSDictionary class]] ? snap[@"startDocument"] : snap;
-        NSDictionary *inv = [doc[@"_inventory"] isKindOfClass:[NSDictionary class]] ? doc[@"_inventory"] : nil;
-        for (NSString *k in coinKeys) {
-            if ([inv[k] respondsToSelector:@selector(longValue)]) {
-                long v = [inv[k] longValue];
-                if (v >= 0) return v;
-            }
+// Извлекает числовое значение баланса монет/пузырьков из вложенного словаря (без захода в mail/messages).
+static long SMUExtractCoinsFromDictionary(NSDictionary *dict) {
+    if (![dict isKindOfClass:[NSDictionary class]]) return -1L;
+    NSArray *directKeys = @[@"coins", @"Coins", @"bubbles", @"Bubbles", @"currency_coins", @"soft_currency"];
+    for (NSString *k in directKeys) {
+        id val = dict[k];
+        if ([val isKindOfClass:[NSNumber class]]) {
+            long lv = [val longValue];
+            if (lv > 0) return lv;
+        } else if ([val isKindOfClass:[NSString class]]) {
+            long lv = [val longValue];
+            if (lv > 0) return lv;
         }
     }
+    NSArray *nestedContainers = @[@"Profile", @"profile", @"_inventory", @"inventory", @"Inventory", @"currencies", @"Currencies", @"data"];
+    for (NSString *ck in nestedContainers) {
+        id sub = dict[ck];
+        if ([sub isKindOfClass:[NSDictionary class]]) {
+            long found = SMUExtractCoinsFromDictionary(sub);
+            if (found > 0) return found;
+        }
+    }
+    return -1L;
+}
+
+// Извлекает актуальный баланс пузырьков (Coins) из SMUProfile / gSMUBackup / smu_coins.txt / конфига.
+// Возвращает -1L, если баланс не определён ни в одном источнике.
+static long SMUResolveCurrentCoinsFromProfile(void) {
+    NSDictionary *snap = [[SMUProfile shared] snapshot];
+    long fromSnap = SMUExtractCoinsFromDictionary(snap);
+    if (fromSnap > 0) {
+        return fromSnap;
+    }
+
     if ([gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]]) {
         id bCoins = gSMUBackup[@"Profile"][@"Coins"];
         if ([bCoins respondsToSelector:@selector(longValue)]) {
             long v = [bCoins longValue];
-            if (v >= 0) return v;
+            if (v > 0) return v;
         }
     }
+
     NSDictionary *startDoc = [[SMUProfile shared] startDocumentConsumingMail:NO];
-    if ([startDoc isKindOfClass:[NSDictionary class]]) {
-        NSDictionary *inv = [startDoc[@"_inventory"] isKindOfClass:[NSDictionary class]] ? startDoc[@"_inventory"] : nil;
-        for (NSString *k in coinKeys) {
-            if ([inv[k] respondsToSelector:@selector(longValue)]) {
-                long v = [inv[k] longValue];
-                if (v >= 0) return v;
-            }
-        }
-        if ([startDoc[@"Coins"] respondsToSelector:@selector(longValue)]) {
-            long v = [startDoc[@"Coins"] longValue];
-            if (v >= 0) return v;
-        }
+    long fromStart = SMUExtractCoinsFromDictionary(startDoc);
+    if (fromStart > 0) {
+        return fromStart;
     }
+
     NSString *d = SMUDocumentsDir();
     if (d.length) {
         NSString *saved = [NSString stringWithContentsOfFile:[d stringByAppendingPathComponent:@"smu_coins.txt"] encoding:NSUTF8StringEncoding error:nil];
-        NSInteger parsed = saved.integerValue;
-        if (parsed > 0) return (long)parsed;
+        long parsed = [saved longLongValue];
+        if (parsed > 0) return parsed;
     }
+
     id sc = SMUConfig()[@"scan_coins"];
     if ([sc isKindOfClass:[NSNumber class]]) {
-        return [sc longValue];
+        long cfgVal = [sc longValue];
+        if (cfgVal > 0) return cfgVal;
     }
-    return 0L;
+
+    return -1L;
 }
 
 // Синхронизирует списанные пузырьки (и при необходимости ранг/карты) с gSMUBackup, SMUProfile и smu_coins.txt.
@@ -400,16 +399,11 @@ static void SMUSyncCoinsAndProfileAfterRankUp(long newCoins,
         if (rarity == SMUItemRarityCommon) {
             SMUCheckAndApplyRankUp(spiderId);
         }
-        // Повторно фиксируем итоговый баланс пузырьков после возможного применения в SMUCheckAndApplyRankUp.
         prof[@"Coins"] = @(clampedCoins);
     }
 
-    // Синхронизируем баланс с SMUProfile (через покупку/списание или snapshot/startDocument).
     NSDictionary *snapBefore = [[SMUProfile shared] snapshot];
-    long profCoinsBefore = 0;
-    if ([snapBefore isKindOfClass:[NSDictionary class]] && [snapBefore[@"Profile"] isKindOfClass:[NSDictionary class]]) {
-        profCoinsBefore = [snapBefore[@"Profile"][@"Coins"] longValue];
-    }
+    long profCoinsBefore = SMUExtractCoinsFromDictionary(snapBefore);
     if (profCoinsBefore > clampedCoins) {
         long delta = profCoinsBefore - clampedCoins;
         NSString *rawDelta = [NSString stringWithFormat:@"coins_%ld", delta];
@@ -487,7 +481,7 @@ static BOOL SMUAutoLocateCoinAddress(void) {
     }
     long profileCoins = SMUResolveCurrentCoinsFromProfile();
     if (profileCoins <= 0) {
-        SMULog(@"   -> auto coins scan: не удалось определить положительный баланс из профиля (coins=%ld)", profileCoins);
+        SMULog(@"   -> auto coins scan: баланс не определён (coins=%ld)", profileCoins);
         return NO;
     }
     int32_t targetVal = (int32_t)profileCoins;
@@ -519,7 +513,6 @@ static BOOL SMUAutoLocateCoinAddress(void) {
     return NO;
 }
 
-// Вычисляет текущую командную силу по активной команде/костюмам в памяти и профиле, либо находит float-адрес в памяти.
 static float SMUEstimateActiveTeamPower(void) {
     id cfgPow = SMUConfig()[@"scan_power"];
     if ([cfgPow isKindOfClass:[NSNumber class]]) {
@@ -531,7 +524,6 @@ static float SMUEstimateActiveTeamPower(void) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     uintptr_t menu = 0;
     if (SMURead(0x101bae630 + slide, &menu, 8) && menu) {
-        // Пробуем прочитать массив активного отряда (типично 3 слота по 8 байт указателей на объекты костюмов).
         for (uintptr_t slotOff = 0x528; slotOff <= 0x548; slotOff += 0x8) {
             uintptr_t holder = 0, obj = 0;
             if (SMURead(menu + slotOff, &holder, 8) && holder && SMURead(holder + 0x10, &obj, 8) && obj) {
@@ -549,7 +541,6 @@ static float SMUEstimateActiveTeamPower(void) {
         return sumPower;
     }
 
-    // Резервный расчёт по костюмам из gSMUBackup.
     NSDictionary *costumes = [gSMUBackup[@"Inventory"][@"Costumes"] isKindOfClass:[NSDictionary class]]
         ? gSMUBackup[@"Inventory"][@"Costumes"]
         : nil;
@@ -650,11 +641,7 @@ static void SMUScanIfRequested(BOOL autoMode) {
         gScanAutoDone = YES;
         long cv = SMUResolveCurrentCoinsFromProfile();
         if (cv <= 0) {
-            id sc = SMUConfig()[@"scan_coins"];
-            cv = [sc isKindOfClass:[NSNumber class]] ? [sc integerValue] : 0L;
-        }
-        if (cv <= 0) {
-            SMULog(@"   -> scan: баланс пузырьков равен 0 или не найден в профиле — автоскан пропущен");
+            SMULog(@"   -> scan: баланс пузырьков не определён — автоскан пропущен");
             return;
         }
         txt = [NSString stringWithFormat:@"coins %ld", cv];
@@ -704,7 +691,7 @@ static void SMUScanIfRequested(BOOL autoMode) {
     }
 }
 
-// Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
+// Возвращает nil при успехе; при нехватке ресурсов или неопределённом балансе ставит *refused = YES и возвращает причину.
 static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     uintptr_t menu = 0, holder = 0, obj = 0;
@@ -734,7 +721,6 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     int32_t liveCoins = 0;
     BOOL haveLive = (gCoinAddr != 0) && SMURead(gCoinAddr, &liveCoins, 4);
     if (haveLive && gCoinExpected != 0 && liveCoins != gCoinExpected) {
-        // Проверяем сигнатуру [1, -1902721984, 1, liveCoins] перед сбросом адреса: если значение актуально — обновляем gCoinExpected.
         int32_t nb[3] = {0};
         if (gCoinAddr >= 12 && SMURead(gCoinAddr - 12, nb, 12) && nb[0] == 1 && nb[1] == -1902721984 && nb[2] == 1 && liveCoins >= 0) {
             SMULog(@"   -> баланс по адресу 0x%lx обновился: %d -> %d", (unsigned long)gCoinAddr, gCoinExpected, liveCoins);
@@ -750,6 +736,12 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     }
 
     long profileCoins = SMUResolveCurrentCoinsFromProfile();
+    BOOL haveDefinedBalance = haveLive || (profileCoins >= 0);
+    if (!haveDefinedBalance) {
+        if (refused) *refused = YES;
+        return @"баланс пузырьков не определён — RankUp отклонён";
+    }
+
     long effectiveCoins = haveLive ? (long)liveCoins : profileCoins;
     if (effectiveCoins < (long)needM) {
         if (refused) *refused = YES;
@@ -800,10 +792,8 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
         }
     }
 
-    // Всегда синхронизируем списанные пузырьки и новый ранг в gSMUBackup / SMUProfile / smu_coins.txt.
     SMUSyncCoinsAndProfileAfterRankUp(finalCoins, spiderId, rarity, spiderPowerDelta, (NSInteger)nrank, (NSInteger)ncards);
 
-    // Командная сила: применяем дельту исключительно для обычной редкости (или явно настроенной в конфиге).
     if (!SMUAutoLocateOrUpdatePowerAddressWithDelta(YES, teamPowerDelta)) {
         float pw = 0.0f;
         if (gPowerAddr && SMURead(gPowerAddr, &pw, 4)) {
