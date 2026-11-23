@@ -1,8 +1,6 @@
 #import "SMURouter.h"
 #import "SMUCommon.h"
 #import "SMUProfile.h"
-#import <mach/mach.h>
-#import <mach-o/dyld.h>
 
 @implementation SMUResponse
 @end
@@ -69,6 +67,7 @@ static SMUResponse *SMUJSONResponse(id obj) {
     return SMUMakeResponse(200, @"application/json; charset=utf-8", d);
 }
 
+
 // ---- Шифрование портала (найдено в бинарнике) ----
 // Запрос:  params = base64( TEA(ключ A, 32 раунда, блоки по 8 байт, ECB, добивка нулями) ) от JSON + "\n".
 // Ответ (предположение, по декодеру 0x1001bd53c): base64( XXTEA(ключ B) ), нулевая добивка до кратности 4.
@@ -124,7 +123,7 @@ static NSData *SMUXXTEAEncrypt(NSData *in) {
     return buf;
 }
 
-// Расшифровывает params из тела запроса (encrypt=¶ms=<urlencoded base64>) в словарь; nil, если не вышло.
+// Расшифровывает params из тела запроса (encrypt=&params=<urlencoded base64>) в словарь; nil, если не вышло.
 static NSDictionary *SMUDecodePortalBody(NSData *body, NSString *query) {
     NSString *all = [NSString stringWithFormat:@"%@&%@", query ?: @"",
                      body ? ([[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding] ?: @"") : @""];
@@ -172,43 +171,11 @@ static NSDictionary *SMURankRule(NSInteger rank) {
 // *( *(menu+0x528) + 0x10 ), где menu = глобальная переменная 0x101bae630. В объекте костюма: +0x10 — карты (int),
 // +0x18 — ранг (int, сеттер 0x100792050), +0x28 — множитель (float, сеттер 0x100792068). Ветка туториала в том же обработчике
 // сама ставит ранг 2 и множитель 3.0, т.е. игра меняет эти поля именно так. Адреса считаются от слайда основного образа.
+#import <mach/mach.h>
+#import <mach-o/dyld.h>
 static BOOL SMURead(uintptr_t addr, void *buf, size_t len) {
     vm_size_t got = 0;
     return vm_read_overwrite(mach_task_self(), (vm_address_t)addr, len, (vm_address_t)buf, &got) == KERN_SUCCESS && got == len;
-}
-
-static BOOL SMUWrite(uintptr_t addr, const void *buf, size_t len) {
-    if (!addr || !buf || !len) return NO;
-    kern_return_t kr = vm_write(mach_task_self(), (vm_address_t)addr, (vm_offset_t)buf, (mach_msg_type_number_t)len);
-    if (kr == KERN_SUCCESS) return YES;
-    if (vm_protect(mach_task_self(), (vm_address_t)addr, (vm_size_t)len, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) return NO;
-    return vm_write(mach_task_self(), (vm_address_t)addr, (vm_offset_t)buf, (mach_msg_type_number_t)len) == KERN_SUCCESS;
-}
-
-static NSString *SMUDocDir(void) {
-    return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-}
-
-static NSInteger SMUCurrentRarity(uintptr_t obj, int32_t cards, int32_t rank, float mult) {
-    id cfg = SMUConfig()[@"spider_rarity"];
-    if ([cfg isKindOfClass:[NSDictionary class]] && [gSMUBackup[@"Inventory"][@"Costumes"] isKindOfClass:[NSDictionary class]]) {
-        NSString *rk = @(rank).stringValue, *ck = @(cards).stringValue;
-        for (NSString *cid in gSMUBackup[@"Inventory"][@"Costumes"]) {
-            NSArray *p = [gSMUBackup[@"Inventory"][@"Costumes"][cid] componentsSeparatedByString:@":"];
-            if (p.count >= 3 && [p[1] isEqualToString:ck] && [p[2] isEqualToString:rk]) {
-                id v = cfg[cid];
-                if ([v isKindOfClass:[NSNumber class]]) return [v integerValue];
-                if ([v isKindOfClass:[NSString class]]) {
-                    NSString *s = [v lowercaseString];
-                    if ([s isEqualToString:@"common"] || [s isEqualToString:@"1"]) return 1;
-                    return 0;
-                }
-            }
-        }
-    }
-    int32_t r32 = 0;
-    if (SMURead(obj + 0x1c, &r32, 4) && (r32 == 1 || r32 == 2)) return r32;
-    return (rank == 1 && mult <= 2.5f) ? 1 : 0;
 }
 
 // ---- Поиск значений в памяти игры (для баланса пузырьков и командной силы) ----
@@ -220,35 +187,10 @@ static NSMutableArray<NSNumber *> *gScanCand = nil;
 static BOOL gScanIsFloat = NO;
 static BOOL gScanAutoDone = NO;
 static uintptr_t gCoinAddr = 0, gPowerAddr = 0;
-static int32_t gCoinExpected = 0;   // значение, которое было по адресу баланса при фиксации
-static float gPowerExpected = 0.0f;
-
-static NSMutableArray<NSNumber *> *SMUScanMem(uint32_t bits, NSArray<NSNumber *> *pool, BOOL isF) {
-    NSMutableArray *hits = [NSMutableArray array];
-    if (pool && gScanIsFloat == isF) {
-        for (NSNumber *n in pool) { uint32_t v = 0; if (SMURead((uintptr_t)n.unsignedLongLongValue, &v, 4) && v == bits) [hits addObject:n]; }
-        return hits;
-    }
-    vm_address_t addr = 0;
-    while (hits.count < 200000) {
-        vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
-        if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
-        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
-            const uint8_t *base = (const uint8_t *)addr; size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk);
-            for (size_t off = 0; off < size; off += chunk) {
-                size_t n = MIN(chunk, size - off); vm_size_t got = 0;
-                if (vm_read_overwrite(mach_task_self(), (vm_address_t)(base + off), n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
-                for (size_t i = 0; i + 4 <= got; i += 4) if (*(uint32_t *)(buf + i) == bits) [hits addObject:@((unsigned long long)((uintptr_t)base + off + i))];
-            }
-            free(buf);
-        }
-        addr += size;
-    }
-    return hits;
-}
-
+static int32_t gCoinExpected = 0;   // значение, которое было по адресу баланса при фиксации   // адреса, зафиксированные поиском (kind coins/power)
 static void SMUScanIfRequested(BOOL autoMode) {
-    NSString *dir = SMUDocDir(), *fp = [dir stringByAppendingPathComponent:@"smu_scan.txt"];
+    NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *fp = [dir stringByAppendingPathComponent:@"smu_scan.txt"];
     BOOL autoCoins = NO;
     NSString *txt = [NSString stringWithContentsOfFile:fp encoding:NSUTF8StringEncoding error:nil];
     if (txt) {
@@ -271,8 +213,29 @@ static void SMUScanIfRequested(BOOL autoMode) {
     int32_t iv = (int32_t)[w[1] integerValue]; float fv = [w[1] floatValue];
     uint32_t bits; if (isF) memcpy(&bits, &fv, 4); else memcpy(&bits, &iv, 4);
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-    NSMutableArray *hits = SMUScanMem(bits, (gScanCand && gScanIsFloat == isF) ? gScanCand : nil, isF);
-    SMULog(@"   -> scan %@ %@: %@ %lu адресов", w[0], w[1], (gScanCand && gScanIsFloat == isF) ? @"осталось" : @"найдено", (unsigned long)hits.count);
+    NSMutableArray *hits = [NSMutableArray array];
+    if (gScanCand && gScanIsFloat == isF) {
+        for (NSNumber *n in gScanCand) { uint32_t v = 0; if (SMURead((uintptr_t)n.unsignedLongLongValue, &v, 4) && v == bits) [hits addObject:n]; }
+        SMULog(@"   -> scan %@ %@: из %lu адресов осталось %lu", w[0], w[1], (unsigned long)gScanCand.count, (unsigned long)hits.count);
+    } else {
+        vm_address_t addr = 0;
+        while (hits.count < 200000) {
+            vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+            if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
+                const uint8_t *base = (const uint8_t *)addr; size_t chunk = 1 << 20;
+                uint8_t *buf = malloc(chunk);
+                for (size_t off = 0; off < size; off += chunk) {
+                    size_t n = MIN(chunk, size - off); vm_size_t got = 0;
+                    if (vm_read_overwrite(mach_task_self(), (vm_address_t)(base + off), n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
+                    for (size_t i = 0; i + 4 <= got; i += 4) { if (*(uint32_t *)(buf + i) == bits) [hits addObject:@((unsigned long long)((uintptr_t)base + off + i))]; }
+                }
+                free(buf);
+            }
+            addr += size;
+        }
+        SMULog(@"   -> scan %@ %@: найдено %lu адресов", w[0], w[1], (unsigned long)hits.count);
+    }
     gScanCand = hits; gScanIsFloat = isF;
     if (autoCoins && hits.count > 1) {
         // В двух запусках подряд баланс лежал в записи с одинаковым окружением: [.., 1, -1902721984, 1, БАЛАНС, ..].
@@ -284,10 +247,9 @@ static void SMUScanIfRequested(BOOL autoMode) {
         SMULog(@"   -> scan: по сигнатуре записи подходит %lu из %lu", (unsigned long)sig.count, (unsigned long)hits.count);
         if (sig.count == 1) hits = sig;
     }
-    if (hits.count >= 1 && ([kind isEqualToString:@"coins"] || [kind isEqualToString:@"power"])) {
+    if (hits.count == 1 && ([kind isEqualToString:@"coins"] || [kind isEqualToString:@"power"])) {
         uintptr_t a = (uintptr_t)[hits[0] unsignedLongLongValue];
-        if ([kind isEqualToString:@"coins"]) { gCoinAddr = a; gCoinExpected = iv; }
-        else { gPowerAddr = a; gPowerExpected = fv; }
+        if ([kind isEqualToString:@"coins"]) { gCoinAddr = a; gCoinExpected = iv; } else gPowerAddr = a;
         SMULog(@"   -> scan: адрес %@ зафиксирован: 0x%lx (образ%+ld)", kind, (unsigned long)a, (long)(a - (uintptr_t)slide));
     }
     NSUInteger lim = MIN((NSUInteger)80, hits.count);
@@ -298,21 +260,6 @@ static void SMUScanIfRequested(BOOL autoMode) {
                nb[0], nb[1], nb[2], nb[3], nb[4], nb[5], nb[6], nb[7], nb[8], nb[9]);
     }
 }
-
-static void SMULocatePowerIfNeeded(void) {
-    if (gPowerAddr && SMURead(gPowerAddr, &gPowerExpected, 4) && gPowerExpected > 0.0f) return;
-    id sp = SMUConfig()[@"scan_power"];
-    float base = [sp isKindOfClass:[NSNumber class]] ? [sp floatValue] : 0.0f;
-    if (base <= 0.0f) return;
-    uint32_t bits = 0; memcpy(&bits, &base, 4);
-    NSMutableArray *hits = SMUScanMem(bits, nil, YES);
-    if (hits.count >= 1) {
-        gPowerAddr = (uintptr_t)[hits[0] unsignedLongLongValue];
-        gPowerExpected = base;
-        SMULog(@"   -> scan: адрес power зафиксирован: 0x%lx (%.2f)", (unsigned long)gPowerAddr, base);
-    }
-}
-
 // Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
 static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
@@ -334,9 +281,6 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
         if (refused) *refused = YES;
         return [NSString stringWithFormat:@"не хватает карт: %d/%d", cards, needC];
     }
-    NSInteger rarity = SMUCurrentRarity(obj, cards, rank, mult);
-    BOOL applyCoinsAndPower = (rarity == 1);
-
     // Пузырьки: если адрес зафиксирован поиском (smu_scan.txt: "coins N"), проверяем и списываем прямо в памяти игры.
     int32_t liveCoins = 0;
     BOOL haveLive = gCoinAddr && SMURead(gCoinAddr, &liveCoins, 4);
@@ -345,43 +289,36 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
         SMULog(@"   -> адрес баланса не подтвердился: там %d, ожидалось %d — пузырьки не трогаю", liveCoins, gCoinExpected);
         gCoinAddr = 0; haveLive = NO;
     }
-    NSMutableDictionary *prof = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
-    if (applyCoinsAndPower) {
-        if (haveLive) {
-            if (liveCoins < needM) { if (refused) *refused = YES; return [NSString stringWithFormat:@"не хватает пузырьков: %d/%d", liveCoins, needM]; }
-        } else if (prof) {
-            NSInteger coins = [prof[@"Coins"] integerValue];
-            if (coins < needM) { if (refused) *refused = YES; return [NSString stringWithFormat:@"не хватает пузырьков: %ld/%d (по Backup.php)", (long)coins, needM]; }
-            prof[@"Coins"] = @(coins - needM);
-        } else {
-            SMULog(@"   -> пузырьки не проверены: адрес баланса не найден и Backup.php не приходил");
+    if (haveLive) {
+        if (liveCoins < needM) {
+            if (refused) *refused = YES;
+            return [NSString stringWithFormat:@"не хватает пузырьков: %d/%d", liveCoins, needM];
         }
+    }
+    NSMutableDictionary *prof = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    if (!haveLive && prof) {
+        NSInteger coins = [prof[@"Coins"] integerValue];
+        if (coins < needM) {
+            if (refused) *refused = YES;
+            return [NSString stringWithFormat:@"не хватает пузырьков: %ld/%d (по Backup.php)", (long)coins, needM];
+        }
+        prof[@"Coins"] = @(coins - needM);
+    } else if (!haveLive) {
+        SMULog(@"   -> пузырьки не проверены: адрес баланса не найден и Backup.php не приходил");
     }
     int32_t ncards = cards - needC, nrank = rank + 1;
-    float nmult = mult + (applyCoinsAndPower ? 1.0f : 0.0f);
-    SMUWrite(obj + 0x14, &ncards, 4);
-    SMUWrite(obj + 0x18, &nrank, 4);
-    SMUWrite(obj + 0x28, &nmult, 4);
-    if (applyCoinsAndPower && haveLive) {
-        int32_t ncoins = liveCoins - needM;
-        SMUWrite(gCoinAddr, &ncoins, 4); gCoinExpected = ncoins;
-        if (prof) prof[@"Coins"] = @(ncoins);
-        [[NSString stringWithFormat:@"%d", ncoins] writeToFile:[SMUDocDir() stringByAppendingPathComponent:@"smu_coins.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        SMULog(@"   -> пузырьки: %d -> %d", liveCoins, ncoins);
-    }
-    if (applyCoinsAndPower) {
-        SMULocatePowerIfNeeded();
-        float pw = 0;
-        if (gPowerAddr && SMURead(gPowerAddr, &pw, 4)) {
-            float npw = pw + 1.0f;
-            SMUWrite(gPowerAddr, &npw, 4); gPowerExpected = npw;
-            SMULog(@"   -> командная сила (team_power): %.1f -> %.1f", pw, npw);
-        }
-    }
-    SMULog(@"   -> RankUp в памяти игры (rarity=%ld): ранг %d->%d, x%.1f->x%.1f, карты %d->%d", (long)rarity, rank, nrank, mult, nmult, cards, ncards);
+    float nmult = mult + 1.0f;
+    *(int32_t *)(obj + 0x14) = ncards;
+    *(int32_t *)(obj + 0x18) = nrank;
+    *(float *)(obj + 0x28) = nmult;
+    if (haveLive) { *(int32_t *)gCoinAddr = liveCoins - needM; gCoinExpected = liveCoins - needM;
+        { NSString *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+          [[NSString stringWithFormat:@"%d", liveCoins - needM] writeToFile:[d stringByAppendingPathComponent:@"smu_coins.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil]; } SMULog(@"   -> пузырьки: %d -> %d", liveCoins, liveCoins - needM); }
+    float pw = 0;
+    if (gPowerAddr && SMURead(gPowerAddr, &pw, 4)) { *(float *)gPowerAddr = pw + 1.0f; SMULog(@"   -> командная сила: %.1f -> %.1f", pw, pw + 1.0f); }
+    SMULog(@"   -> RankUp в памяти игры: ранг %d->%d, x%.1f->x%.1f, карты %d->%d", rank, nrank, mult, nmult, cards, ncards);
     return nil;
 }
-
 // Возвращает nil, если апгрейд разрешён (и применяет его к сохранённому состоянию), иначе — причину отказа.
 static NSString *SMUCheckAndApplyRankUp(NSString *sid) {
     NSMutableDictionary *inv = gSMUBackup[@"Inventory"], *prof = gSMUBackup[@"Profile"];
@@ -444,7 +381,6 @@ static SMUResponse *SMUPortalReply(NSDictionary *preq, NSDictionary *doc, NSDict
     }
     return SMUPortalResponseRaw(o);
 }
-
 static SMUResponse *SMUPortalResponseRaw(id obj) {
     NSData *j = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
     id m = SMUConfig()[@"portal_resp_mode"];
@@ -650,7 +586,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     }
 
     // 2c. Портал игры (пути взяты из таблицы запросов в бинарнике: /game_portal/.../api/v460/<Группа>/<Метод>.php).
-    // Тела запросов зашифрованы (encrypt=¶ms=...), формат ответов игры неизвестен — отдаём сохранённые файлы
+    // Тела запросов зашифрованы (encrypt=&params=...), формат ответов игры неизвестен — отдаём сохранённые файлы
     // как есть и пишем в лог, что ответила игра, чтобы уточнить на следующем шаге.
     {
         NSDictionary *preq = [lp containsString:@"/api/v"] ? SMUDecodePortalBody(body, query) : nil;
