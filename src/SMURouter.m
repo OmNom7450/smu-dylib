@@ -147,6 +147,44 @@ static NSDictionary *SMUDecodePortalBody(NSData *body, NSString *query) {
 // Ответ портала: режим portal_resp_mode в smu_mock.json (0 — обычный JSON [по умолчанию: в запросе "encrypt=" пустой, обработчик разбирает тело ответа как JSON], 1 — base64(XXTEA B),
 // 2 — base64(TEA A)).
 static SMUResponse *SMUPortalResponseRaw(id obj);
+
+// ---- Проверка апгрейда ранга на стороне сервера (догадка: ранг 1 + 100 карт + 150 пузырьков -> ранг 2) ----
+// Состояние берём из последнего Backup.php: Inventory.Costumes["id"]="id:карты:ранг:время:множитель,...", Profile.Coins.
+static NSMutableDictionary *gSMUBackup = nil;
+static NSDictionary *SMURankRule(NSInteger rank) {
+    // По умолчанию известно только правило ранг 1 -> 2: 100 карт, 150 пузырьков. Переопределение: "rankup_rules" в smu_mock.json,
+    // например {"1":{"cards":100,"coins":150},"2":{"cards":200,"coins":300}}.
+    id r = SMUConfig()[@"rankup_rules"];
+    if ([r isKindOfClass:[NSDictionary class]]) {
+        id x = r[[NSString stringWithFormat:@"%ld", (long)rank]];
+        if ([x isKindOfClass:[NSDictionary class]]) return x;
+    }
+    return rank == 1 ? @{@"cards": @100, @"coins": @150} : nil;
+}
+// Возвращает nil, если апгрейд разрешён (и применяет его к сохранённому состоянию), иначе — причину отказа.
+static NSString *SMUCheckAndApplyRankUp(NSString *sid) {
+    NSMutableDictionary *inv = gSMUBackup[@"Inventory"], *prof = gSMUBackup[@"Profile"];
+    NSString *cs = [inv[@"Costumes"] isKindOfClass:[NSDictionary class]] ? inv[@"Costumes"][sid] : nil;
+    if (![cs isKindOfClass:[NSString class]] || ![prof isKindOfClass:[NSDictionary class]]) return nil; // нет данных — не блокируем
+    NSMutableArray *parts = [[cs componentsSeparatedByString:@":"] mutableCopy];
+    if (parts.count < 5) return nil;
+    NSInteger cards = [parts[1] integerValue], rank = [parts[2] integerValue], coins = [prof[@"Coins"] integerValue];
+    NSDictionary *rule = SMURankRule(rank);
+    if (!rule) return [NSString stringWithFormat:@"нет правила для ранга %ld", (long)rank];
+    NSInteger needC = [rule[@"cards"] integerValue], needM = [rule[@"coins"] integerValue];
+    if (cards < needC || coins < needM)
+        return [NSString stringWithFormat:@"не хватает: карты %ld/%ld, пузырьки %ld/%ld", (long)cards, (long)needC, (long)coins, (long)needM];
+    parts[1] = @(cards - needC).stringValue;
+    parts[2] = @(rank + 1).stringValue;
+    NSMutableDictionary *c = [inv[@"Costumes"] mutableCopy];
+    c[sid] = [parts componentsJoinedByString:@":"];
+    inv[@"Costumes"] = c;
+    prof[@"Coins"] = @(coins - needM);
+    SMULog(@"   -> RankUp OK %@: ранг %ld->%ld, карты %ld->%ld, пузырьки %ld->%ld", sid, (long)rank, (long)rank + 1,
+           (long)cards, (long)(cards - needC), (long)coins, (long)(coins - needM));
+    return nil;
+}
+
 // Общая оболочка ответа портала (разобрана по обработчику 0x1005a76d8): {"success":true,"srequestID":<эхо>,
 // "seshat":<документ профиля>}. Раньше документ профиля отдавался «голым», поэтому игра его не применяла.
 static SMUResponse *SMUPortalReply(NSDictionary *preq, NSDictionary *doc, NSDictionary *extra) {
@@ -388,7 +426,22 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     // как есть и пишем в лог, что ответила игра, чтобы уточнить на следующем шаге.
     {
         NSDictionary *preq = [lp containsString:@"/api/v"] ? SMUDecodePortalBody(body, query) : nil;
+        if ([lp hasSuffix:@"/common/backup.php"] && [preq[@"data"] isKindOfClass:[NSDictionary class]]) {
+            // Глубокая изменяемая копия состояния игрока для проверки апгрейдов.
+            NSData *bd = [NSJSONSerialization dataWithJSONObject:preq[@"data"] options:0 error:nil];
+            gSMUBackup = bd ? [NSJSONSerialization JSONObjectWithData:bd options:NSJSONReadingMutableContainers error:nil] : nil;
+            SMULog(@"   -> backup stored: coins=%@", gSMUBackup[@"Profile"][@"Coins"]);
+        }
         if ([lp hasSuffix:@"/validation/rankup.php"]) {
+            if ([preq[@"spider_id"] isKindOfClass:[NSString class]]) {
+                NSString *why = SMUCheckAndApplyRankUp(preq[@"spider_id"]);
+                if (why) {
+                    SMULog(@"   -> RankUp ОТКАЗ: %@", why);
+                    NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}];
+                    if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]];
+                    return SMUPortalResponseRaw(e);
+                }
+            }
             NSMutableDictionary *doc = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
             NSDictionary *pr = [[SMUProfile shared] purchaseItem:@"Consumable_Rankup"];
             SMULog(@"   -> portal RankUp spider=%@ free=%@ -> %@", preq[@"spider_id"], preq[@"is_free"], pr[@"ok"]);
