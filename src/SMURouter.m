@@ -177,25 +177,45 @@ static BOOL SMURead(uintptr_t addr, void *buf, size_t len) {
     vm_size_t got = 0;
     return vm_read_overwrite(mach_task_self(), (vm_address_t)addr, len, (vm_address_t)buf, &got) == KERN_SUCCESS && got == len;
 }
-static NSString *SMUApplyRankUpInGame(void) {
+// Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
+static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     uintptr_t menu = 0, holder = 0, obj = 0;
     if (!SMURead(0x101bae630 + slide, &menu, 8) || !menu) return @"меню не найдено";
     if (!SMURead(menu + 0x528, &holder, 8) || !holder) return @"нет выбранного костюма (holder)";
     if (!SMURead(holder + 0x10, &obj, 8) || !obj) return @"нет выбранного костюма (obj)";
-    int32_t cards = 0, rank = 0; float mult = 0;
-    if (!SMURead(obj + 0x10, &cards, 4) || !SMURead(obj + 0x18, &rank, 4) || !SMURead(obj + 0x28, &mult, 4)) return @"объект костюма недоступен";
+    // +0x10 в прошлом логе был -1, поэтому карты — в +0x14 (сеттер 0x100792040, туториал обнуляет это поле при апгрейде).
+    int32_t f10 = 0, cards = 0, rank = 0; float mult = 0;
+    if (!SMURead(obj + 0x10, &f10, 4) || !SMURead(obj + 0x14, &cards, 4) || !SMURead(obj + 0x18, &rank, 4) || !SMURead(obj + 0x28, &mult, 4))
+        return @"объект костюма недоступен";
+    SMULog(@"   -> костюм в памяти: +0x10=%d, карты(+0x14)=%d, ранг=%d, x%.2f", f10, cards, rank, mult);
     if (rank < 1 || rank > 3 || mult < 1.0f || mult > 10.0f || cards < 0 || cards > 100000)
         return [NSString stringWithFormat:@"странные значения (ранг %d, x%.2f, карты %d) — не трогаю", rank, mult, cards];
-    if (rank >= 3) return @"костюм уже на максимальном ранге (3)";
+    if (rank >= 3) { if (refused) *refused = YES; return @"костюм уже на максимальном ранге (3)"; }
     NSDictionary *rule = SMURankRule(rank);
-    int32_t need = rule ? (int32_t)[rule[@"cards"] integerValue] : 0;
-    int32_t nrank = rank + 1, ncards = cards > need ? cards - need : 0;
+    int32_t needC = rule ? (int32_t)[rule[@"cards"] integerValue] : 0, needM = rule ? (int32_t)[rule[@"coins"] integerValue] : 0;
+    if (cards < needC) {
+        if (refused) *refused = YES;
+        return [NSString stringWithFormat:@"не хватает карт: %d/%d", cards, needC];
+    }
+    // Пузырьки: баланс в памяти игры не найден, берём из последнего Backup.php (если он приходил).
+    NSMutableDictionary *prof = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    if (prof) {
+        NSInteger coins = [prof[@"Coins"] integerValue];
+        if (coins < needM) {
+            if (refused) *refused = YES;
+            return [NSString stringWithFormat:@"не хватает пузырьков: %ld/%d (по Backup.php)", (long)coins, needM];
+        }
+        prof[@"Coins"] = @(coins - needM);
+    } else {
+        SMULog(@"   -> пузырьки не проверены: Backup.php ещё не приходил");
+    }
+    int32_t ncards = cards - needC, nrank = rank + 1;
     float nmult = mult + 1.0f;
-    *(int32_t *)(obj + 0x10) = ncards;
+    *(int32_t *)(obj + 0x14) = ncards;
     *(int32_t *)(obj + 0x18) = nrank;
     *(float *)(obj + 0x28) = nmult;
-    SMULog(@"   -> RankUp в памяти игры: ранг %d->%d, x%.1f->x%.1f, карты %d->%d (obj=0x%lx)", rank, nrank, mult, nmult, cards, ncards, (unsigned long)obj);
+    SMULog(@"   -> RankUp в памяти игры: ранг %d->%d, x%.1f->x%.1f, карты %d->%d", rank, nrank, mult, nmult, cards, ncards);
     return nil;
 }
 // Возвращает nil, если апгрейд разрешён (и применяет его к сохранённому состоянию), иначе — причину отказа.
@@ -478,23 +498,19 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         if ([lp hasSuffix:@"/validation/rankup.php"]) {
             id ap = SMUConfig()[@"rankup_apply"];
             if (![ap isKindOfClass:[NSNumber class]] || [ap boolValue]) {
-                NSString *err = SMUApplyRankUpInGame();
-                if (err) SMULog(@"   -> RankUp в памяти игры не применён: %@", err);
-            }
-            if (NO && [preq[@"spider_id"] isKindOfClass:[NSString class]]) {  // проверка ресурсов по Backup.php отключена
-                NSString *why = SMUCheckAndApplyRankUp(preq[@"spider_id"]);
-                if (why) {
-                    SMULog(@"   -> RankUp ОТКАЗ: %@", why);
+                BOOL refused = NO;
+                NSString *err = SMUApplyRankUpInGame(&refused);
+                if (refused) {
+                    SMULog(@"   -> RankUp ОТКАЗ: %@", err);
                     NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}];
                     if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]];
                     return SMUPortalResponseRaw(e);
                 }
+                if (err) SMULog(@"   -> RankUp в памяти игры не применён: %@", err);
             }
             NSMutableDictionary *doc = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
             NSDictionary *pr = [[SMUProfile shared] purchaseItem:@"Consumable_Rankup"];
             SMULog(@"   -> portal RankUp spider=%@ free=%@ -> %@", preq[@"spider_id"], preq[@"is_free"], pr[@"ok"]);
-            // Игра падает на ответе RankUp с полным документом профиля. Режимы (smu_mock.json, "rankup_mode"):
-            // 4 — {"success":1} целым числом (по умолчанию), 3 — старый безопасный формат без success, 0 — только {"success":true}, 1 — success + seshat (профиль), 2 — success:false.
             id rm = SMUConfig()[@"rankup_mode"];
             NSInteger rmode = [rm isKindOfClass:[NSNumber class]] ? [rm integerValue] : 4;
             SMULog(@"   -> RankUp response mode %ld", (long)rmode);
