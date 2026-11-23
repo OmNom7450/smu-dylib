@@ -169,7 +169,10 @@ static NSDictionary *SMURankRule(NSInteger rank) {
 static NSString *SMUCheckAndApplyRankUp(NSString *sid) {
     NSMutableDictionary *inv = gSMUBackup[@"Inventory"], *prof = gSMUBackup[@"Profile"];
     NSString *cs = [inv[@"Costumes"] isKindOfClass:[NSDictionary class]] ? inv[@"Costumes"][sid] : nil;
-    if (![cs isKindOfClass:[NSString class]] || ![prof isKindOfClass:[NSDictionary class]]) return nil; // нет данных — не блокируем
+    if (![cs isKindOfClass:[NSString class]] || ![prof isKindOfClass:[NSDictionary class]]) {
+        SMULog(@"   -> RankUp: нет данных Backup.php (%@) — проверка пропущена", gSMUBackup ? @"костюма нет в копии" : @"копии ещё нет");
+        return nil; // нет данных — не блокируем
+    }
     NSMutableArray *parts = [[cs componentsSeparatedByString:@":"] mutableCopy];
     if (parts.count < 5) return nil;
     NSInteger cards = [parts[1] integerValue], rank = [parts[2] integerValue], coins = [prof[@"Coins"] integerValue];
