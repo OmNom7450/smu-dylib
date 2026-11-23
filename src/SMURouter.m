@@ -181,8 +181,34 @@ static BOOL SMUWrite(uintptr_t addr, const void *buf, size_t len) {
     if (!addr || !buf || !len) return NO;
     kern_return_t kr = vm_write(mach_task_self(), (vm_address_t)addr, (vm_offset_t)buf, (mach_msg_type_number_t)len);
     if (kr == KERN_SUCCESS) return YES;
-    if (vm_protect(mach_task_self(), (vm_address_t)addr, len, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) return NO;
+    if (vm_protect(mach_task_self(), (vm_address_t)addr, (vm_size_t)len, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) return NO;
     return vm_write(mach_task_self(), (vm_address_t)addr, (vm_offset_t)buf, (mach_msg_type_number_t)len) == KERN_SUCCESS;
+}
+
+static NSString *SMUDocDir(void) {
+    return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+}
+
+static NSInteger SMUCurrentRarity(uintptr_t obj, int32_t cards, int32_t rank, float mult) {
+    id cfg = SMUConfig()[@"spider_rarity"];
+    if ([cfg isKindOfClass:[NSDictionary class]] && [gSMUBackup[@"Inventory"][@"Costumes"] isKindOfClass:[NSDictionary class]]) {
+        NSString *rk = @(rank).stringValue, *ck = @(cards).stringValue;
+        for (NSString *cid in gSMUBackup[@"Inventory"][@"Costumes"]) {
+            NSArray *p = [gSMUBackup[@"Inventory"][@"Costumes"][cid] componentsSeparatedByString:@":"];
+            if (p.count >= 3 && [p[1] isEqualToString:ck] && [p[2] isEqualToString:rk]) {
+                id v = cfg[cid];
+                if ([v isKindOfClass:[NSNumber class]]) return [v integerValue];
+                if ([v isKindOfClass:[NSString class]]) {
+                    NSString *s = [v lowercaseString];
+                    if ([s isEqualToString:@"common"] || [s isEqualToString:@"1"]) return 1;
+                    return 0;
+                }
+            }
+        }
+    }
+    int32_t r32 = 0;
+    if (SMURead(obj + 0x1c, &r32, 4) && (r32 == 1 || r32 == 2)) return r32;
+    return (rank == 1 && mult <= 2.5f) ? 1 : 0;
 }
 
 // ---- Поиск значений в памяти игры (для баланса пузырьков и командной силы) ----
@@ -195,61 +221,34 @@ static BOOL gScanIsFloat = NO;
 static BOOL gScanAutoDone = NO;
 static uintptr_t gCoinAddr = 0, gPowerAddr = 0;
 static int32_t gCoinExpected = 0;   // значение, которое было по адресу баланса при фиксации
-static float gPowerExpected = 0.0f; // значение, которое было по адресу командной силы при фиксации
+static float gPowerExpected = 0.0f;
 
-static NSInteger SMUCurrentRarity(uintptr_t obj, int32_t rank, float mult) {
-    int32_t r = 0;
-    if (SMURead(obj + 0x1c, &r, 4) && r >= 1 && r <= 5) return r;
-    if ([gSMUBackup[@"Inventory"][@"Costumes"] isKindOfClass:[NSDictionary class]]) {
-        NSDictionary *costumes = gSMUBackup[@"Inventory"][@"Costumes"];
-        NSString *rs = @(rank).stringValue;
-        for (NSString *cid in costumes) {
-            NSString *spec = costumes[cid];
-            if (![spec isKindOfClass:[NSString class]]) continue;
-            NSArray *p = [spec componentsSeparatedByString:@":"];
-            if (p.count >= 3 && [p[2] isEqualToString:rs] && (mult <= 3.0f || [cid.lowercaseString containsString:@"common"])) return 1;
-        }
+static NSMutableArray<NSNumber *> *SMUScanMem(uint32_t bits, NSArray<NSNumber *> *pool, BOOL isF) {
+    NSMutableArray *hits = [NSMutableArray array];
+    if (pool && gScanIsFloat == isF) {
+        for (NSNumber *n in pool) { uint32_t v = 0; if (SMURead((uintptr_t)n.unsignedLongLongValue, &v, 4) && v == bits) [hits addObject:n]; }
+        return hits;
     }
-    return (rank == 1 && mult <= 2.5f) ? 1 : 0;
-}
-
-static void SMUAutoLocatePowerIfNeeded(float currentPower) {
-    if (gPowerAddr != 0) {
-        float chk = 0.0f;
-        if (SMURead(gPowerAddr, &chk, 4) && fabsf(chk - gPowerExpected) < 0.01f) return;
-        gPowerAddr = 0;
-    }
-    float target = currentPower > 0.0f ? currentPower : ([SMUConfig()[@"scan_power"] respondsToSelector:@selector(floatValue)] ? [SMUConfig()[@"scan_power"] floatValue] : 0.0f);
-    if (target <= 0.0f) return;
-    uint32_t bits = 0; memcpy(&bits, &target, 4);
     vm_address_t addr = 0;
-    while (gPowerAddr == 0) {
+    while (hits.count < 200000) {
         vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
         if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
         if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
-            const uint8_t *base = (const uint8_t *)addr; size_t chunk = 1 << 20;
-            uint8_t *buf = malloc(chunk);
-            for (size_t off = 0; off < size && gPowerAddr == 0; off += chunk) {
+            const uint8_t *base = (const uint8_t *)addr; size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk);
+            for (size_t off = 0; off < size; off += chunk) {
                 size_t n = MIN(chunk, size - off); vm_size_t got = 0;
                 if (vm_read_overwrite(mach_task_self(), (vm_address_t)(base + off), n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
-                for (size_t i = 0; i + 4 <= got; i += 4) {
-                    if (*(uint32_t *)(buf + i) == bits) {
-                        gPowerAddr = (uintptr_t)(base + off + i);
-                        gPowerExpected = target;
-                        SMULog(@"   -> team_power адрес найден: 0x%lx (%.1f)", (unsigned long)gPowerAddr, target);
-                        break;
-                    }
-                }
+                for (size_t i = 0; i + 4 <= got; i += 4) if (*(uint32_t *)(buf + i) == bits) [hits addObject:@((unsigned long long)((uintptr_t)base + off + i))];
             }
             free(buf);
         }
         addr += size;
     }
+    return hits;
 }
 
 static void SMUScanIfRequested(BOOL autoMode) {
-    NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *fp = [dir stringByAppendingPathComponent:@"smu_scan.txt"];
+    NSString *dir = SMUDocDir(), *fp = [dir stringByAppendingPathComponent:@"smu_scan.txt"];
     BOOL autoCoins = NO;
     NSString *txt = [NSString stringWithContentsOfFile:fp encoding:NSUTF8StringEncoding error:nil];
     if (txt) {
@@ -272,29 +271,8 @@ static void SMUScanIfRequested(BOOL autoMode) {
     int32_t iv = (int32_t)[w[1] integerValue]; float fv = [w[1] floatValue];
     uint32_t bits; if (isF) memcpy(&bits, &fv, 4); else memcpy(&bits, &iv, 4);
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-    NSMutableArray *hits = [NSMutableArray array];
-    if (gScanCand && gScanIsFloat == isF) {
-        for (NSNumber *n in gScanCand) { uint32_t v = 0; if (SMURead((uintptr_t)n.unsignedLongLongValue, &v, 4) && v == bits) [hits addObject:n]; }
-        SMULog(@"   -> scan %@ %@: из %lu адресов осталось %lu", w[0], w[1], (unsigned long)gScanCand.count, (unsigned long)hits.count);
-    } else {
-        vm_address_t addr = 0;
-        while (hits.count < 200000) {
-            vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
-            if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
-            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
-                const uint8_t *base = (const uint8_t *)addr; size_t chunk = 1 << 20;
-                uint8_t *buf = malloc(chunk);
-                for (size_t off = 0; off < size; off += chunk) {
-                    size_t n = MIN(chunk, size - off); vm_size_t got = 0;
-                    if (vm_read_overwrite(mach_task_self(), (vm_address_t)(base + off), n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
-                    for (size_t i = 0; i + 4 <= got; i += 4) { if (*(uint32_t *)(buf + i) == bits) [hits addObject:@((unsigned long long)((uintptr_t)base + off + i))]; }
-                }
-                free(buf);
-            }
-            addr += size;
-        }
-        SMULog(@"   -> scan %@ %@: найдено %lu адресов", w[0], w[1], (unsigned long)hits.count);
-    }
+    NSMutableArray *hits = SMUScanMem(bits, (gScanCand && gScanIsFloat == isF) ? gScanCand : nil, isF);
+    SMULog(@"   -> scan %@ %@: %@ %lu адресов", w[0], w[1], (gScanCand && gScanIsFloat == isF) ? @"осталось" : @"найдено", (unsigned long)hits.count);
     gScanCand = hits; gScanIsFloat = isF;
     if (autoCoins && hits.count > 1) {
         // В двух запусках подряд баланс лежал в записи с одинаковым окружением: [.., 1, -1902721984, 1, БАЛАНС, ..].
@@ -306,9 +284,10 @@ static void SMUScanIfRequested(BOOL autoMode) {
         SMULog(@"   -> scan: по сигнатуре записи подходит %lu из %lu", (unsigned long)sig.count, (unsigned long)hits.count);
         if (sig.count == 1) hits = sig;
     }
-    if (hits.count == 1 && ([kind isEqualToString:@"coins"] || [kind isEqualToString:@"power"])) {
+    if (hits.count >= 1 && ([kind isEqualToString:@"coins"] || [kind isEqualToString:@"power"])) {
         uintptr_t a = (uintptr_t)[hits[0] unsignedLongLongValue];
-        if ([kind isEqualToString:@"coins"]) { gCoinAddr = a; gCoinExpected = iv; } else { gPowerAddr = a; gPowerExpected = fv; }
+        if ([kind isEqualToString:@"coins"]) { gCoinAddr = a; gCoinExpected = iv; }
+        else { gPowerAddr = a; gPowerExpected = fv; }
         SMULog(@"   -> scan: адрес %@ зафиксирован: 0x%lx (образ%+ld)", kind, (unsigned long)a, (long)(a - (uintptr_t)slide));
     }
     NSUInteger lim = MIN((NSUInteger)80, hits.count);
@@ -317,6 +296,20 @@ static void SMUScanIfRequested(BOOL autoMode) {
         int32_t nb[10] = {0}; SMURead(a - 16, nb, 40);
         SMULog(@"      0x%lx (образ%+ld) соседи[-4..+5]: %d %d %d %d | %d | %d %d %d %d %d", (unsigned long)a, (long)(a - (uintptr_t)slide),
                nb[0], nb[1], nb[2], nb[3], nb[4], nb[5], nb[6], nb[7], nb[8], nb[9]);
+    }
+}
+
+static void SMULocatePowerIfNeeded(void) {
+    if (gPowerAddr && SMURead(gPowerAddr, &gPowerExpected, 4) && gPowerExpected > 0.0f) return;
+    id sp = SMUConfig()[@"scan_power"];
+    float base = [sp isKindOfClass:[NSNumber class]] ? [sp floatValue] : 0.0f;
+    if (base <= 0.0f) return;
+    uint32_t bits = 0; memcpy(&bits, &base, 4);
+    NSMutableArray *hits = SMUScanMem(bits, nil, YES);
+    if (hits.count >= 1) {
+        gPowerAddr = (uintptr_t)[hits[0] unsignedLongLongValue];
+        gPowerExpected = base;
+        SMULog(@"   -> scan: адрес power зафиксирован: 0x%lx (%.2f)", (unsigned long)gPowerAddr, base);
     }
 }
 
@@ -341,7 +334,9 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
         if (refused) *refused = YES;
         return [NSString stringWithFormat:@"не хватает карт: %d/%d", cards, needC];
     }
-    NSInteger rarity = SMUCurrentRarity(obj, rank, mult);
+    NSInteger rarity = SMUCurrentRarity(obj, cards, rank, mult);
+    BOOL applyCoinsAndPower = (rarity == 1);
+
     // Пузырьки: если адрес зафиксирован поиском (smu_scan.txt: "coins N"), проверяем и списываем прямо в памяти игры.
     int32_t liveCoins = 0;
     BOOL haveLive = gCoinAddr && SMURead(gCoinAddr, &liveCoins, 4);
@@ -351,44 +346,36 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
         gCoinAddr = 0; haveLive = NO;
     }
     NSMutableDictionary *prof = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
-    if (haveLive) {
-        if (liveCoins < needM) {
-            if (refused) *refused = YES;
-            return [NSString stringWithFormat:@"не хватает пузырьков: %d/%d", liveCoins, needM];
+    if (applyCoinsAndPower) {
+        if (haveLive) {
+            if (liveCoins < needM) { if (refused) *refused = YES; return [NSString stringWithFormat:@"не хватает пузырьков: %d/%d", liveCoins, needM]; }
+        } else if (prof) {
+            NSInteger coins = [prof[@"Coins"] integerValue];
+            if (coins < needM) { if (refused) *refused = YES; return [NSString stringWithFormat:@"не хватает пузырьков: %ld/%d (по Backup.php)", (long)coins, needM]; }
+            prof[@"Coins"] = @(coins - needM);
+        } else {
+            SMULog(@"   -> пузырьки не проверены: адрес баланса не найден и Backup.php не приходил");
         }
-    } else if (prof) {
-        NSInteger coins = [prof[@"Coins"] integerValue];
-        if (coins < needM) {
-            if (refused) *refused = YES;
-            return [NSString stringWithFormat:@"не хватает пузырьков: %ld/%d (по Backup.php)", (long)coins, needM];
-        }
-        prof[@"Coins"] = @(coins - needM);
-    } else {
-        SMULog(@"   -> пузырьки не проверены: адрес баланса не найден и Backup.php не приходил");
     }
     int32_t ncards = cards - needC, nrank = rank + 1;
-    float nmult = mult + 1.0f;
+    float nmult = mult + (applyCoinsAndPower ? 1.0f : 0.0f);
     SMUWrite(obj + 0x14, &ncards, 4);
     SMUWrite(obj + 0x18, &nrank, 4);
     SMUWrite(obj + 0x28, &nmult, 4);
-    if (rarity == 1) {
-        if (haveLive) {
-            int32_t ncoins = liveCoins - needM;
-            if (SMUWrite(gCoinAddr, &ncoins, 4)) {
-                gCoinExpected = ncoins;
-                NSString *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-                [[NSString stringWithFormat:@"%d", ncoins] writeToFile:[d stringByAppendingPathComponent:@"smu_coins.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
-                SMULog(@"   -> пузырьки (rarity=1): %d -> %d", liveCoins, ncoins);
-            }
-        }
-        SMUAutoLocatePowerIfNeeded(gPowerExpected);
-        float pw = 0.0f;
+    if (applyCoinsAndPower && haveLive) {
+        int32_t ncoins = liveCoins - needM;
+        SMUWrite(gCoinAddr, &ncoins, 4); gCoinExpected = ncoins;
+        if (prof) prof[@"Coins"] = @(ncoins);
+        [[NSString stringWithFormat:@"%d", ncoins] writeToFile:[SMUDocDir() stringByAppendingPathComponent:@"smu_coins.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        SMULog(@"   -> пузырьки: %d -> %d", liveCoins, ncoins);
+    }
+    if (applyCoinsAndPower) {
+        SMULocatePowerIfNeeded();
+        float pw = 0;
         if (gPowerAddr && SMURead(gPowerAddr, &pw, 4)) {
             float npw = pw + 1.0f;
-            if (SMUWrite(gPowerAddr, &npw, 4)) {
-                gPowerExpected = npw;
-                SMULog(@"   -> командная сила (rarity=1): %.1f -> %.1f", pw, npw);
-            }
+            SMUWrite(gPowerAddr, &npw, 4); gPowerExpected = npw;
+            SMULog(@"   -> командная сила (team_power): %.1f -> %.1f", pw, npw);
         }
     }
     SMULog(@"   -> RankUp в памяти игры (rarity=%ld): ранг %d->%d, x%.1f->x%.1f, карты %d->%d", (long)rarity, rank, nrank, mult, nmult, cards, ncards);
