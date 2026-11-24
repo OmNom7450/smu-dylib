@@ -531,8 +531,13 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
         { // хвост «,seed,20» берём из последней копии Backup.php, если она есть
             NSString *bs = [gSMUBackup[@"Inventory"][@"Costumes"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Inventory"][@"Costumes"][n] : nil;
             NSString *tail = @"";
-            if ([bs isKindOfClass:[NSString class]]) { NSArray *tp = [bs componentsSeparatedByString:@","]; if (tp.count >= 3) tail = [NSString stringWithFormat:@",%@,%@", tp[1], tp[2]]; }
-            [all appendFormat:@"%@:%d:%d:%ld:%.6f%@,", n, cards, rank, (long)time(NULL), mult, tail]; }
+            if ([bs isKindOfClass:[NSString class]]) {
+                NSArray *tp = [bs componentsSeparatedByString:@","];
+                if (tp.count >= 3) tail = [NSString stringWithFormat:@",%@,%@", tp[1], tp[2]];
+            }
+            if (!tail.length) tail = [NSString stringWithFormat:@",%u,20", 1000000 + arc4random_uniform(9000000)];
+            [all appendFormat:@"%@:%d:%d:%ld:%.6f%@,", n, cards, rank, (long)time(NULL), mult, tail];
+        }
     }
     if (found) {
         int32_t cards = 0; SMURead(found + 0x14, &cards, 4);
@@ -543,7 +548,7 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
     SMULogFlush();
     if (!allowAdd) return @"NEW";
     if (!all.length) return @"список костюмов пуст — не рискую";
-    if (![SMUConfig()[@"portal_add_new"] boolValue]) return @"костюма нет в инвентаре; добавление новых отключено (в smu_mock.json загрузчик игры пока роняет её — включается \"portal_add_new\": true)";
+    // if (![SMUConfig()[@"portal_add_new"] boolValue]) return @"костюма нет в инвентаре; добавление новых отключено (в smu_mock.json загрузчик игры пока роняет её — включается \"portal_add_new\": true)";
     { int ex = SMUCostumeDefExists(name, slide);
       SMULog(@"      определение костюма %@ в базе игры: %@", name, ex == 1 ? @"есть" : (ex == 0 ? @"НЕТ" : @"не проверено")); SMULogFlush();
       if (ex == 0) return @"в базе игры нет определения этого костюма (иначе игра вылетит) — нужно настоящее имя из данных игры"; }
