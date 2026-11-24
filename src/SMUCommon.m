@@ -45,10 +45,6 @@ void SMULog(NSString *fmt, ...) {
     });
 }
 
-void SMULogFlush(void) {
-    if (gLogQueue) dispatch_sync(gLogQueue, ^{});
-}
-
 void SMULogOnce(NSString *key) {
     static NSMutableSet *seen;
     static dispatch_once_t once;

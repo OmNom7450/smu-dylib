@@ -27,7 +27,6 @@ BOOL SMUHostIsLoopback(NSString *host);
 
 // Пишет строку в лог только один раз (для диагностики: имена хостов, адреса подключений).
 void SMULogOnce(NSString *key);
-void SMULogFlush(void); // дождаться записи лога (для диагностики перед рискованными вызовами)
 
 // Лог: NSLog + файл Documents/smu_mock.log
 void SMULog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);

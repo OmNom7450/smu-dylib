@@ -374,6 +374,28 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
 // Имя костюма: obj+0 -> def, std::string по def+8 (геттер 0x100228d18). Поля костюма: +0x14 карты, +0x18 ранг, +0x28 множитель.
 // Если костюма нет — вызываем загрузчик 0x1006dc588(mgr, std::string*) со строкой "имя:карты:ранг:время:множитель,..." для ВСЕХ костюмов
 // (загрузчик собирает список заново из переданной строки).
+
+// Командная сила по рарностям: 7 float в профиле base+0xd8..0xf4, порядок как в Backup _inventoryPower (Common, Rare1..5, Uncommon).
+// Слот Common определяем по значению из Backup; Uncommon — слот 6 (если Common оказался в слоте 0, порядок совпадает с Backup).
+static void SMUAddTeamPower(BOOL uncommon, float delta) {
+    NSDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    if (!gCoinAddr && bp) {
+        int nh = 0; uintptr_t a = SMUFindCoinsByProfileLayout((int32_t)[bp[@"Cash"] integerValue], (int32_t)[bp[@"Coins"] integerValue], (int32_t)[bp[@"Keys"] integerValue], &nh);
+        if (a) { gCoinAddr = a; gCoinExpected = (int32_t)[bp[@"Coins"] integerValue]; }
+    }
+    if (!gCoinAddr) { SMULog(@"   -> сила: профиль в памяти не найден — не меняю"); return; }
+    uintptr_t base = gCoinAddr - 0x100; float fl[7] = {0};
+    if (!SMURead(base + 0xd8, fl, 28)) return;
+    float want = [bp[@"_inventoryPower"][@"Common"] floatValue];
+    int c = -1, nz = 0;
+    for (int i = 0; i < 7; i++) { if (fl[i] != 0) nz++; if (c < 0 && want > 0 && fl[i] == want) c = i; }
+    if (c < 0 && nz == 1) for (int i = 0; i < 7; i++) if (fl[i] != 0) c = i;
+    int slot = uncommon ? (c == 0 ? 6 : -1) : c;
+    SMULog(@"   -> сила по рарностям: %.1f %.1f %.1f %.1f %.1f %.1f %.1f (Common из Backup %.1f, слот Common %d) -> слот %d", fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], want, c, slot);
+    if (slot < 0) return;
+    *(float *)(base + 0xd8 + 4 * slot) = fl[slot] + delta;
+    SMULog(@"   -> командная сила (слот %d): %.1f -> %.1f", slot, fl[slot], fl[slot] + delta);
+}
 static NSString *SMUReadStdString(uintptr_t sp) {
     uint8_t b17 = 0; if (!SMURead(sp + 0x17, &b17, 1)) return nil;
     uintptr_t ptr = sp; size_t len = b17;
@@ -413,7 +435,8 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
     SMULogFlush();
     if (!all.length) return @"список костюмов пуст — не рискую";
     if (![SMUConfig()[@"portal_add_new"] boolValue]) return @"костюма нет в инвентаре; добавление новых отключено (в smu_mock.json поставь \"portal_add_new\": true)";
-    [all appendFormat:@"%@:%ld:1:%ld:2.000000,933582576,20", name, (long)amount, (long)time(NULL)];
+    BOOL isUC = [name hasSuffix:@"_UC"]; float newMult = isUC ? 3.5f : 2.0f;
+    [all appendFormat:@"%@:%ld:1:%ld:%.6f,933582576,20", name, (long)amount, (long)time(NULL), newMult];
     NSData *d = [all dataUsingEncoding:NSUTF8StringEncoding];
     char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
     uint64_t sw[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
@@ -423,7 +446,8 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
     void *swp = (void *)sw;
     void (^go)(void) = ^{ load(mgr, swp); };
     if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
-    SMULog(@"   -> портал: костюма %@ не было, добавлен (карты %ld, ранг 1, x2)", name, (long)amount);
+    SMULog(@"   -> портал: костюма %@ не было, добавлен (карты %ld, ранг 1, x%.1f)", name, (long)amount, newMult);
+    SMUAddTeamPower(isUC, newMult);
     return nil;
 }
 // Возвращает nil, если апгрейд разрешён (и применяет его к сохранённому состоянию), иначе — причину отказа.
