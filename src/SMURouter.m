@@ -383,9 +383,11 @@ static NSString *SMUReadStdString(uintptr_t sp) {
     return [NSString stringWithUTF8String:buf];
 }
 static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
+    SMULog(@"   -> портал: выдача %@ x%ld — начало", name, (long)amount); SMULogFlush();
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
     uintptr_t mgr = (uintptr_t)getMgr();
+    SMULog(@"      менеджер инвентаря: 0x%lx", (unsigned long)mgr); SMULogFlush();
     if (!mgr) return @"менеджер инвентаря не найден";
     uintptr_t b = 0, e = 0;
     if (!SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b || (e - b) / 16 > 5000) return @"вектор костюмов не читается";
@@ -399,6 +401,7 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
         int32_t cards = 0, rank = 0; float mult = 0;
         SMURead(obj + 0x14, &cards, 4); SMURead(obj + 0x18, &rank, 4); SMURead(obj + 0x28, &mult, 4);
         if ([n isEqualToString:name]) found = obj;
+        SMULog(@"      костюм в памяти: %@ карты=%d ранг=%d x%.1f", n, cards, rank, mult);
         [all appendFormat:@"%@:%d:%d:%ld:%.6f,", n, cards, rank, (long)time(NULL), mult];
     }
     if (found) {
@@ -407,13 +410,16 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
         SMULog(@"   -> портал: костюм %@ уже есть, карты %d -> %d", name, cards, (int)(cards + amount));
         return nil;
     }
+    SMULogFlush();
     if (!all.length) return @"список костюмов пуст — не рискую";
+    if (![SMUConfig()[@"portal_add_new"] boolValue]) return @"костюма нет в инвентаре; добавление новых отключено (в smu_mock.json поставь \"portal_add_new\": true)";
     [all appendFormat:@"%@:%ld:1:%ld:2.000000,933582576,20", name, (long)amount, (long)time(NULL)];
     NSData *d = [all dataUsingEncoding:NSUTF8StringEncoding];
     char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
     uint64_t sw[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
     // раскладка libc++ (long): [0]=ptr, [8]=size, [16]=cap|1<<63
     void (*load)(uintptr_t, void *) = (void (*)(uintptr_t, void *))(0x1006dc588 + slide);
+    SMULog(@"      вызываю загрузчик костюмов, строка: %@", all); SMULogFlush();
     void *swp = (void *)sw;
     void (^go)(void) = ^{ load(mgr, swp); };
     if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
