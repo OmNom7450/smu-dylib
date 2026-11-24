@@ -404,7 +404,7 @@ static NSString *SMUReadStdString(uintptr_t sp) {
     char buf[129] = {0}; if (!SMURead(ptr, buf, len)) return nil;
     return [NSString stringWithUTF8String:buf];
 }
-static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
+static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allowAdd) {
     SMULog(@"   -> портал: выдача %@ x%ld — начало", name, (long)amount); SMULogFlush();
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
@@ -433,6 +433,7 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
         return nil;
     }
     SMULogFlush();
+    if (!allowAdd) return @"NEW";
     if (!all.length) return @"список костюмов пуст — не рискую";
     if ([SMUConfig()[@"portal_add_new"] isEqual:@NO] || [SMUConfig()[@"portal_add_new"] isEqual:@0]) return @"костюма нет в инвентаре; добавление новых отключено (в smu_mock.json сейчас выключено \"portal_add_new\": false)";
     BOOL isUC = [name hasSuffix:@"_UC"]; float newMult = isUC ? 3.5f : 2.0f;
@@ -448,6 +449,19 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
     if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
     SMULog(@"   -> портал: костюма %@ не было, добавлен (карты %ld, ранг 1, x%.1f)", name, (long)amount, newMult);
     SMUAddTeamPower(isUC, newMult);
+    return nil;
+}
+// Если костюм уже есть — карты прибавляются сразу. Если нет — загрузчик костюмов вызывается через 3 секунды на главном потоке,
+// когда анимация портала уже идёт (загрузчик рассылает событие «инвентарь изменился», во время запроса это опасно).
+static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
+    NSString *r = SMUGrantCostumeNow(name, amount, NO);
+    if (![r isEqualToString:@"NEW"]) return r;
+    SMULog(@"   -> портал: костюма %@ нет, добавлю через 3 сек", name); SMULogFlush();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSString *e = SMUGrantCostumeNow(name, amount, YES);
+        if (e) SMULog(@"   -> портал: выдача не удалась: %@", e);
+        SMULogFlush();
+    });
     return nil;
 }
 // Возвращает nil, если апгрейд разрешён (и применяет его к сохранённому состоянию), иначе — причину отказа.
