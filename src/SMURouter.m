@@ -404,6 +404,24 @@ static NSString *SMUReadStdString(uintptr_t sp) {
     char buf[129] = {0}; if (!SMURead(ptr, buf, len)) return nil;
     return [NSString stringWithUTF8String:buf];
 }
+// Есть ли в базе определений игры костюм с таким именем. Из разбора краша: загрузчик создаёт объект и ищет определение по имени
+// (0x1007b0760: менеджер данных из 0x10017d4b0 -> 0x100596270, ключ — std::string); если определения нет, указатель нулевой и
+// 0x1007938ec падает на чтении def+0x1e0. Возвращает 1 — есть, 0 — нет.
+typedef struct { uint64_t a, b, c; } SMUBig;
+static int SMUCostumeDefExists(NSString *name, intptr_t slide) {
+    SMUBig (*getSp)(void) = (SMUBig (*)(void))(0x10017d4b0 + slide);
+    void *(*getDefMgr)(void *) = (void *(*)(void *))(0x100596270 + slide);
+    SMUBig (*look)(void *, void *) = (SMUBig (*)(void *, void *))(0x1007b0760 + slide);
+    SMUBig sp = getSp();
+    void *dm = getDefMgr((void *)(uintptr_t)sp.a);
+    if (!dm) return -1;
+    NSData *d = [name dataUsingEncoding:NSUTF8StringEncoding];
+    char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
+    uint64_t key[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
+    SMUBig r = look(dm, key);
+    free(mem);
+    return r.a ? 1 : 0;
+}
 static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allowAdd) {
     SMULog(@"   -> портал: выдача %@ x%ld — начало", name, (long)amount); SMULogFlush();
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
@@ -436,6 +454,9 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
     if (!allowAdd) return @"NEW";
     if (!all.length) return @"список костюмов пуст — не рискую";
     if ([SMUConfig()[@"portal_add_new"] isEqual:@NO] || [SMUConfig()[@"portal_add_new"] isEqual:@0]) return @"костюма нет в инвентаре; добавление новых отключено (в smu_mock.json сейчас выключено \"portal_add_new\": false)";
+    { int ex = SMUCostumeDefExists(name, slide);
+      SMULog(@"      определение костюма %@ в базе игры: %@", name, ex == 1 ? @"есть" : (ex == 0 ? @"НЕТ" : @"не проверено")); SMULogFlush();
+      if (ex == 0) return @"в базе игры нет определения этого костюма (иначе игра вылетит) — нужно настоящее имя из данных игры"; }
     BOOL isUC = [name hasSuffix:@"_UC"]; float newMult = isUC ? 3.5f : 2.0f;
     [all appendFormat:@"%@:%ld:1:%ld:%.6f,933582576,20", name, (long)amount, (long)time(NULL), newMult];
     NSData *d = [all dataUsingEncoding:NSUTF8StringEncoding];
