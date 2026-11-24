@@ -733,6 +733,25 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if (preq[@"srequestID"]) r[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(r);
         }
+        if ([lp hasSuffix:@"/validation/openportal.php"]) {
+            // Колбэк OpenPortal (0x1003a5654) читает из ответа "processedRewards" и по первой награде показывает анимацию/выдачу.
+            // Пузырьки не списываем (по просьбе). Награда: случайный костюм из "portal_costumes" (по умолчанию — известные id).
+            // Пул «Standard Rookie» по экрану игры: четыре обычных по 100 карт и два необычных по 45 карт.
+            // id необычных («Человек-Паук» и «Бен Рейли») неизвестны — добавь в smu_mock.json: "portal_pool": [{"item":"Costume_..._U","amount":45}].
+            NSMutableArray *pool = [@[
+                @{@"item": @"Costume_SecretWar_C", @"amount": @100}, @{@"item": @"Costume_FutureFoundation_C", @"amount": @100},
+                @{@"item": @"Costume_HouseOfM_C", @"amount": @100}, @{@"item": @"Costume_MangaVerse_C", @"amount": @100}] mutableCopy];
+            id pc = SMUConfig()[@"portal_pool"];
+            if ([pc isKindOfClass:[NSArray class]]) for (id e in pc) if ([e isKindOfClass:[NSDictionary class]] && e[@"item"]) [pool addObject:e];
+            NSDictionary *pick = pool[arc4random_uniform((uint32_t)pool.count)];
+            NSString *item = pick[@"item"]; NSNumber *amt = [pick[@"amount"] isKindOfClass:[NSNumber class]] ? pick[@"amount"] : @100;
+            NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithDictionary:@{
+                @"success": @1,
+                @"processedRewards": @[@{@"item": item, @"Amount": amt, @"quantity": amt}]}];
+            if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
+            SMULog(@"   -> portal OpenPortal %@ content_id=%@ -> награда %@ x%@ (пузырьки не списываются)", preq[@"portal_name"], preq[@"content_id"], item, amt);
+            return SMUPortalResponseRaw(rv);
+        }
         if ([lp containsString:@"/validation/"]) {
             // Остальные методы Validation (завершение уровня и т.п.) — тем же подтверждением {"success":1,"srequestID":[id]}.
             SMULog(@"   -> portal validation %@ -> success:1 (params: %@)", lp.lastPathComponent, preq);
