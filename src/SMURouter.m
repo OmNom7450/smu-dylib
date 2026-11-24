@@ -434,7 +434,7 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
     }
     SMULogFlush();
     if (!all.length) return @"список костюмов пуст — не рискую";
-    if (![SMUConfig()[@"portal_add_new"] boolValue]) return @"костюма нет в инвентаре; добавление новых отключено (в smu_mock.json поставь \"portal_add_new\": true)";
+    if ([SMUConfig()[@"portal_add_new"] isEqual:@NO] || [SMUConfig()[@"portal_add_new"] isEqual:@0]) return @"костюма нет в инвентаре; добавление новых отключено (в smu_mock.json сейчас выключено \"portal_add_new\": false)";
     BOOL isUC = [name hasSuffix:@"_UC"]; float newMult = isUC ? 3.5f : 2.0f;
     [all appendFormat:@"%@:%ld:1:%ld:%.6f,933582576,20", name, (long)amount, (long)time(NULL), newMult];
     NSData *d = [all dataUsingEncoding:NSUTF8StringEncoding];
