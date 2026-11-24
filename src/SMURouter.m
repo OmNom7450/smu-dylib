@@ -414,7 +414,8 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
     uint64_t sw[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
     // раскладка libc++ (long): [0]=ptr, [8]=size, [16]=cap|1<<63
     void (*load)(uintptr_t, void *) = (void (*)(uintptr_t, void *))(0x1006dc588 + slide);
-    void (^go)(void) = ^{ load(mgr, sw); };
+    void *swp = (void *)sw;
+    void (^go)(void) = ^{ load(mgr, swp); };
     if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
     SMULog(@"   -> портал: костюма %@ не было, добавлен (карты %ld, ранг 1, x2)", name, (long)amount);
     return nil;
