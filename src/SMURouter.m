@@ -528,7 +528,11 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
         SMURead(obj + 0x14, &cards, 4); SMURead(obj + 0x18, &rank, 4); SMURead(obj + 0x28, &mult, 4);
         if ([n isEqualToString:name]) found = obj;
         SMULog(@"      костюм в памяти: %@ карты=%d ранг=%d x%.1f", n, cards, rank, mult);
-        [all appendFormat:@"%@:%d:%d:%ld:%.6f,", n, cards, rank, (long)time(NULL), mult];
+        { // хвост «,seed,20» берём из последней копии Backup.php, если она есть
+            NSString *bs = [gSMUBackup[@"Inventory"][@"Costumes"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Inventory"][@"Costumes"][n] : nil;
+            NSString *tail = @"";
+            if ([bs isKindOfClass:[NSString class]]) { NSArray *tp = [bs componentsSeparatedByString:@","]; if (tp.count >= 3) tail = [NSString stringWithFormat:@",%@,%@", tp[1], tp[2]]; }
+            [all appendFormat:@"%@:%d:%d:%ld:%.6f%@,", n, cards, rank, (long)time(NULL), mult, tail]; }
     }
     if (found) {
         int32_t cards = 0; SMURead(found + 0x14, &cards, 4);
@@ -544,7 +548,7 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
       SMULog(@"      определение костюма %@ в базе игры: %@", name, ex == 1 ? @"есть" : (ex == 0 ? @"НЕТ" : @"не проверено")); SMULogFlush();
       if (ex == 0) return @"в базе игры нет определения этого костюма (иначе игра вылетит) — нужно настоящее имя из данных игры"; }
     BOOL isUC = [name hasSuffix:@"_UC"]; float newMult = isUC ? 3.5f : 2.0f;
-    [all appendFormat:@"%@:%ld:1:%ld:%.6f,933582576,20", name, (long)amount, (long)time(NULL), newMult];
+    [all appendFormat:@"%@:0:1:%ld:%.6f,%u,20", name, (long)time(NULL), newMult, 1000000 + arc4random_uniform(9000000)];
     NSData *d = [all dataUsingEncoding:NSUTF8StringEncoding];
     char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
     uint64_t sw[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
@@ -555,6 +559,11 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
     void (^go)(void) = ^{ load(mgr, swp); };
     if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
     SMULog(@"   -> портал: костюма %@ не было, добавлен (карты %ld, ранг 1, x%.1f)", name, (long)amount, newMult);
+    // карты выдаём отдельно, после регистрации (в строке для нового паука 0 карт — как в сохранении игры)
+    { uintptr_t b2 = 0, e2 = 0; SMURead(mgr + 0x38, &b2, 8); SMURead(mgr + 0x40, &e2, 8);
+      for (uintptr_t it = b2; it && it < e2; it += 16) { uintptr_t o = 0, df = 0;
+          if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
+          if ([SMUReadStdString(df + 8) isEqualToString:name]) { int32_t cc = 0; SMURead(o + 0x14, &cc, 4); *(int32_t *)(o + 0x14) = cc + (int32_t)amount; SMULog(@"      карты нового костюма: %d -> %d", cc, (int)(cc + amount)); break; } } }
     SMUAddTeamPower(isUC, newMult);
     return nil;
 }
