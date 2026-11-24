@@ -196,7 +196,7 @@ static void SMUScanIfRequested(BOOL autoMode) {
     if (txt) {
         [[NSFileManager defaultManager] removeItemAtPath:[dir stringByAppendingPathComponent:@"smu_scan.done"] error:nil];
         [[NSFileManager defaultManager] moveItemAtPath:fp toPath:[dir stringByAppendingPathComponent:@"smu_scan.done"] error:nil];
-    } else if (autoMode && !gScanAutoDone) {
+    } else if (NO && autoMode && !gScanAutoDone) {   // автопоиск по числу отключён: ложно находил запись со значением 17
         // Автоматический поиск при первом апгрейде: баланс пузырьков с экрана (17288) — переопределяется ключом "scan_coins".
         gScanAutoDone = YES;
         id sc = SMUConfig()[@"scan_coins"];
@@ -260,6 +260,35 @@ static void SMUScanIfRequested(BOOL autoMode) {
                nb[0], nb[1], nb[2], nb[3], nb[4], nb[5], nb[6], nb[7], nb[8], nb[9]);
     }
 }
+
+// ---- Поиск баланса по структуре профиля игрока ----
+// Из разбора парсера профиля (0x100383xxx, массив/объект "inventory"): cash, coins, keys и lootbox_1..3 лежат в объекте профиля подряд
+// обычными int: ... [cash][coins +0x100][keys +0x104][lootbox_1][lootbox_2][lootbox_3] ... (сеттеры 0x1003862a8/0x10038635c/0x100386408).
+// Из последнего Backup.php берём Cash, Coins, Keys и ищем в памяти последовательность [Cash, Coins, Keys, 0, 0, 0].
+static uintptr_t SMUFindCoinsByProfileLayout(int32_t cash, int32_t coins, int32_t keys, int *count) {
+    NSMutableArray *hits = [NSMutableArray array];
+    vm_address_t addr = 0;
+    while (hits.count < 50) {
+        vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+        if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
+            size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk + 32);
+            for (size_t off = 0; off < size; off += chunk) {
+                size_t n = MIN(chunk + 32, (size_t)size - off); vm_size_t got = 0;
+                if (vm_read_overwrite(mach_task_self(), addr + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
+                for (size_t i = 0; i + 24 <= got && i < chunk; i += 4) {
+                    const int32_t *w = (const int32_t *)(buf + i);
+                    if (w[0] == cash && w[1] == coins && w[2] == keys && w[3] == 0 && w[4] == 0 && w[5] == 0)
+                        [hits addObject:@((unsigned long long)(addr + off + i + 4))];
+                }
+            }
+            free(buf);
+        }
+        addr += size;
+    }
+    if (count) *count = (int)hits.count;
+    return hits.count == 1 ? (uintptr_t)[hits[0] unsignedLongLongValue] : 0;
+}
 // Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
 static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
@@ -282,11 +311,17 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
         return [NSString stringWithFormat:@"не хватает карт: %d/%d", cards, needC];
     }
     // Пузырьки: если адрес зафиксирован поиском (smu_scan.txt: "coins N"), проверяем и списываем прямо в памяти игры.
+    if (!gCoinAddr && [gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *bp = gSMUBackup[@"Profile"]; int nh = 0;
+        uintptr_t a = SMUFindCoinsByProfileLayout((int32_t)[bp[@"Cash"] integerValue], (int32_t)[bp[@"Coins"] integerValue], (int32_t)[bp[@"Keys"] integerValue], &nh);
+        SMULog(@"   -> поиск баланса по структуре профиля [Cash=%@, Coins=%@, Keys=%@, 0,0,0]: найдено %d", bp[@"Cash"], bp[@"Coins"], bp[@"Keys"], nh);
+        if (a) { gCoinAddr = a; gCoinExpected = (int32_t)[bp[@"Coins"] integerValue]; SMULog(@"   -> баланс найден: 0x%lx", (unsigned long)a); }
+    }
     int32_t liveCoins = 0;
     BOOL haveLive = gCoinAddr && SMURead(gCoinAddr, &liveCoins, 4);
-    if (haveLive && liveCoins != gCoinExpected) {
+    if (haveLive && (liveCoins < 0 || liveCoins > 100000000)) {
         // В прошлом логе по найденному адресу через секунду стояло 17 вместо 17288 — это не баланс. Такой адрес не используем.
-        SMULog(@"   -> адрес баланса не подтвердился: там %d, ожидалось %d — пузырьки не трогаю", liveCoins, gCoinExpected);
+        SMULog(@"   -> адрес баланса не подтвердился: там %d — пузырьки не трогаю", liveCoins);
         gCoinAddr = 0; haveLive = NO;
     }
     if (haveLive) {
