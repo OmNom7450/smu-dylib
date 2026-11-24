@@ -266,9 +266,9 @@ static void SMUScanIfRequested(BOOL autoMode) {
 // обычными int: ... [cash][coins +0x100][keys +0x104][lootbox_1][lootbox_2][lootbox_3] ... (сеттеры 0x1003862a8/0x10038635c/0x100386408).
 // Из последнего Backup.php берём Cash, Coins, Keys и ищем в памяти последовательность [Cash, Coins, Keys, 0, 0, 0].
 static uintptr_t SMUFindCoinsByProfileLayout(int32_t cash, int32_t coins, int32_t keys, int *count) {
-    NSMutableArray *hits = [NSMutableArray array];
+    NSMutableArray *hits = [NSMutableArray array], *loose = [NSMutableArray array];
     vm_address_t addr = 0;
-    while (hits.count < 50) {
+    while (hits.count < 50 && loose.count < 50) {
         vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
         if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
         if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
@@ -280,12 +280,21 @@ static uintptr_t SMUFindCoinsByProfileLayout(int32_t cash, int32_t coins, int32_
                     const int32_t *w = (const int32_t *)(buf + i);
                     if (w[0] == cash && w[1] == coins && w[2] == keys && w[3] == 0 && w[4] == 0 && w[5] == 0)
                         [hits addObject:@((unsigned long long)(addr + off + i + 4))];
+                    // Запасное условие: Backup.php приходит редко, и реальный баланс уже мог измениться. Тогда ищем по Cash, Keys, нулям лутбоксов
+                    // и семи разумным float силы перед ними (base+0xd8..0xf4 = адрес Cash - 0x24).
+                    else if (i >= 36 && w[0] == cash && w[2] == keys && w[3] == 0 && w[4] == 0 && w[5] == 0 && w[1] >= 0 && w[1] < 100000000) {
+                        const float *pf = (const float *)(buf + i - 36); BOOL ok = YES, pos = NO;
+                        for (int k = 0; k < 7; k++) { if (!(pf[k] >= 0 && pf[k] < 100000)) ok = NO; if (pf[k] > 0) pos = YES; }
+                        if (ok && pos) [loose addObject:@((unsigned long long)(addr + off + i + 4))];
+                    }
                 }
             }
             free(buf);
         }
         addr += size;
     }
+    if (hits.count == 0 && loose.count == 1) { SMULog(@"   -> профиль найден по запасному условию (баланс отличается от Backup)"); hits = loose; }
+    else if (hits.count == 0) SMULog(@"   -> запасное условие: найдено %lu кандидатов", (unsigned long)loose.count);
     if (count) *count = (int)hits.count;
     return hits.count == 1 ? (uintptr_t)[hits[0] unsignedLongLongValue] : 0;
 }
@@ -359,6 +368,7 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
             int pick = -1, nz = 0;
             for (int i = 0; i < 7; i++) { if (fl[i] != 0) nz++; if (pick < 0 && want > 0 && fl[i] == want) pick = i; }
             if (pick < 0 && nz == 1) for (int i = 0; i < 7; i++) if (fl[i] != 0) pick = i;
+            if (pick < 0 && want > 0) { float best = 1e9f; for (int i = 0; i < 7; i++) if (fl[i] > 0 && fabsf(fl[i] - want) < best) { best = fabsf(fl[i] - want); pick = i; } }
             SMULog(@"   -> сила по рарностям: %.1f %.1f %.1f %.1f %.1f %.1f %.1f (Common из Backup: %.1f) -> слот %d", fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], want, pick);
             if (pick >= 0) gPowerAddr = base + 0xd8 + 4 * pick;
         }
@@ -390,6 +400,7 @@ static void SMUAddTeamPower(BOOL uncommon, float delta) {
     int c = -1, nz = 0;
     for (int i = 0; i < 7; i++) { if (fl[i] != 0) nz++; if (c < 0 && want > 0 && fl[i] == want) c = i; }
     if (c < 0 && nz == 1) for (int i = 0; i < 7; i++) if (fl[i] != 0) c = i;
+    if (c < 0 && want > 0) { float best = 1e9f; for (int i = 0; i < 7; i++) if (fl[i] > 0 && fabsf(fl[i] - want) < best) { best = fabsf(fl[i] - want); c = i; } }
     int slot = uncommon ? (c == 0 ? 6 : -1) : c;
     SMULog(@"   -> сила по рарностям: %.1f %.1f %.1f %.1f %.1f %.1f %.1f (Common из Backup %.1f, слот Common %d) -> слот %d", fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], want, c, slot);
     if (slot < 0) return;
