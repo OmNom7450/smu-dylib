@@ -151,6 +151,23 @@ static SMUResponse *SMUPortalResponseRaw(id obj);
 // ---- Проверка апгрейда ранга на стороне сервера (догадка: ранг 1 + 100 карт + 150 пузырьков -> ранг 2) ----
 // Состояние берём из последнего Backup.php: Inventory.Costumes["id"]="id:карты:ранг:время:множитель,...", Profile.Coins.
 static NSMutableDictionary *gSMUBackup = nil;
+static NSString *SMUBackupPath(void) {
+    NSString *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return [d stringByAppendingPathComponent:@"smu_backup.json"];
+}
+// Backup.php игра присылает не при каждом запуске, поэтому копию храним на диске и поднимаем при необходимости.
+static void SMUSaveBackup(void) {
+    if (!gSMUBackup) return;
+    NSData *d = [NSJSONSerialization dataWithJSONObject:gSMUBackup options:0 error:nil];
+    if (d) [d writeToFile:SMUBackupPath() atomically:YES];
+}
+static void SMULoadBackupIfNeeded(void) {
+    if (gSMUBackup) return;
+    NSData *d = [NSData dataWithContentsOfFile:SMUBackupPath()];
+    if (!d) return;
+    id o = [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil];
+    if ([o isKindOfClass:[NSMutableDictionary class]]) { gSMUBackup = o; SMULog(@"   -> Backup поднят с диска: coins=%@", gSMUBackup[@"Profile"][@"Coins"]); }
+}
 static NSDictionary *SMURankRule(NSInteger rank) {
     // По умолчанию известно только правило ранг 1 -> 2: 100 карт, 150 пузырьков. Переопределение: "rankup_rules" в smu_mock.json,
     // например {"1":{"cards":100,"coins":150},"2":{"cards":200,"coins":300}}.
@@ -298,8 +315,51 @@ static uintptr_t SMUFindCoinsByProfileLayout(int32_t cash, int32_t coins, int32_
     if (count) *count = (int)hits.count;
     return hits.count == 1 ? (uintptr_t)[hits[0] unsignedLongLongValue] : 0;
 }
+// Поиск профиля без Backup.php (в этом запуске он мог не прийти): [7 float силы][Cash][Coins][Keys][0][0][0].
+// Силы — неотрицательные кратные 0.5, хотя бы одна > 0; баланс 0..1e8. Если кандидат один (или несколько — берём первый и пишем в лог), возвращаем адрес Coins.
+static uintptr_t SMUFindProfileHeuristic(int *count) {
+    NSMutableArray *hits = [NSMutableArray array];
+    vm_address_t addr = 0;
+    while (hits.count < 50) {
+        vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+        if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
+            size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk + 64);
+            for (size_t off = 0; off < size; off += chunk) {
+                size_t n = MIN(chunk + 64, (size_t)size - off); vm_size_t got = 0;
+                if (vm_read_overwrite(mach_task_self(), addr + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
+                for (size_t i = 36; i + 24 <= got && i < chunk + 36; i += 4) {
+                    const int32_t *w = (const int32_t *)(buf + i);
+                    if (!(w[3] == 0 && w[4] == 0 && w[5] == 0 && w[0] >= 0 && w[0] < 1000000 && w[1] >= 0 && w[1] < 100000000 && w[2] >= 0 && w[2] < 10000)) continue;
+                    const float *pf = (const float *)(buf + i - 36); BOOL ok = YES, pos = NO;
+                    for (int k = 0; k < 7; k++) {
+                        float v = pf[k];
+                        if (!(v >= 0 && v < 100000) || v * 2 != floorf(v * 2)) { ok = NO; break; }
+                        if (v > 0) pos = YES;
+                    }
+                    if (ok && pos) [hits addObject:@((unsigned long long)(addr + off + i + 4))];
+                }
+            }
+            free(buf);
+        }
+        addr += size;
+    }
+    if (count) *count = (int)hits.count;
+    for (NSNumber *h in hits) SMULog(@"      кандидат профиля: coins@0x%llx", h.unsignedLongLongValue);
+    return hits.count >= 1 ? (uintptr_t)[hits[0] unsignedLongLongValue] : 0;
+}
+static int gPowerSlot = -1; // слот Common среди 7 float силы; запоминаем между запусками
+static void SMUSavePowerSlot(int slot) {
+    if (slot < 0 || slot == gPowerSlot) return;
+    gPowerSlot = slot; [[NSUserDefaults standardUserDefaults] setInteger:slot forKey:@"smu_power_slot"];
+}
+static int SMULoadPowerSlot(void) {
+    if (gPowerSlot < 0 && [[NSUserDefaults standardUserDefaults] objectForKey:@"smu_power_slot"]) gPowerSlot = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"smu_power_slot"];
+    return gPowerSlot;
+}
 // Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
 static NSString *SMUApplyRankUpInGame(BOOL *refused) {
+    SMULoadBackupIfNeeded();
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     uintptr_t menu = 0, holder = 0, obj = 0;
     if (!SMURead(0x101bae630 + slide, &menu, 8) || !menu) return @"меню не найдено";
@@ -325,6 +385,11 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
         uintptr_t a = SMUFindCoinsByProfileLayout((int32_t)[bp[@"Cash"] integerValue], (int32_t)[bp[@"Coins"] integerValue], (int32_t)[bp[@"Keys"] integerValue], &nh);
         SMULog(@"   -> поиск баланса по структуре профиля [Cash=%@, Coins=%@, Keys=%@, 0,0,0]: найдено %d", bp[@"Cash"], bp[@"Coins"], bp[@"Keys"], nh);
         if (a) { gCoinAddr = a; gCoinExpected = (int32_t)[bp[@"Coins"] integerValue]; SMULog(@"   -> баланс найден: 0x%lx", (unsigned long)a); }
+    }
+    if (!gCoinAddr) {
+        int nh = 0; uintptr_t a = SMUFindProfileHeuristic(&nh);
+        SMULog(@"   -> поиск профиля без Backup.php: кандидатов %d", nh);
+        if (a) { gCoinAddr = a; SMULog(@"   -> баланс найден: 0x%lx", (unsigned long)a); }
     }
     int32_t liveCoins = 0;
     BOOL haveLive = gCoinAddr && SMURead(gCoinAddr, &liveCoins, 4);
@@ -368,13 +433,20 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
             int pick = -1, nz = 0;
             for (int i = 0; i < 7; i++) { if (fl[i] != 0) nz++; if (pick < 0 && want > 0 && fl[i] == want) pick = i; }
             if (pick < 0 && nz == 1) for (int i = 0; i < 7; i++) if (fl[i] != 0) pick = i;
+            if (pick < 0 && SMULoadPowerSlot() >= 0 && fl[SMULoadPowerSlot()] > 0) pick = SMULoadPowerSlot();
             if (pick < 0 && want > 0) { float best = 1e9f; for (int i = 0; i < 7; i++) if (fl[i] > 0 && fabsf(fl[i] - want) < best) { best = fabsf(fl[i] - want); pick = i; } }
             SMULog(@"   -> сила по рарностям: %.1f %.1f %.1f %.1f %.1f %.1f %.1f (Common из Backup: %.1f) -> слот %d", fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], want, pick);
-            if (pick >= 0) gPowerAddr = base + 0xd8 + 4 * pick;
+            if (pick >= 0) { gPowerAddr = base + 0xd8 + 4 * pick; SMUSavePowerSlot(pick); }
         }
     }
     float pw = 0;
     if (gPowerAddr && SMURead(gPowerAddr, &pw, 4)) { *(float *)gPowerAddr = pw + 1.0f; SMULog(@"   -> командная сила: %.1f -> %.1f", pw, pw + 1.0f); }
+    // Держим сохранённую копию в актуальном состоянии: следующий запуск без Backup.php всё равно найдёт профиль.
+    { NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+      int32_t lc = 0; if (bp && gCoinAddr && SMURead(gCoinAddr, &lc, 4)) bp[@"Coins"] = @(lc);
+      NSMutableDictionary *ip = [bp[@"_inventoryPower"] isKindOfClass:[NSMutableDictionary class]] ? bp[@"_inventoryPower"] : nil;
+      float np = 0; if (ip && gPowerAddr && SMURead(gPowerAddr, &np, 4)) ip[@"Common"] = @(np);
+      SMUSaveBackup(); }
     SMULog(@"   -> RankUp в памяти игры: ранг %d->%d, x%.1f->x%.1f, карты %d->%d", rank, nrank, mult, nmult, cards, ncards);
     return nil;
 }
@@ -388,11 +460,13 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
 // Командная сила по рарностям: 7 float в профиле base+0xd8..0xf4, порядок как в Backup _inventoryPower (Common, Rare1..5, Uncommon).
 // Слот Common определяем по значению из Backup; Uncommon — слот 6 (если Common оказался в слоте 0, порядок совпадает с Backup).
 static void SMUAddTeamPower(BOOL uncommon, float delta) {
+    SMULoadBackupIfNeeded();
     NSDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Profile"] : nil;
     if (!gCoinAddr && bp) {
         int nh = 0; uintptr_t a = SMUFindCoinsByProfileLayout((int32_t)[bp[@"Cash"] integerValue], (int32_t)[bp[@"Coins"] integerValue], (int32_t)[bp[@"Keys"] integerValue], &nh);
         if (a) { gCoinAddr = a; gCoinExpected = (int32_t)[bp[@"Coins"] integerValue]; }
     }
+    if (!gCoinAddr) { int nh = 0; uintptr_t a = SMUFindProfileHeuristic(&nh); if (a) gCoinAddr = a; }
     if (!gCoinAddr) { SMULog(@"   -> сила: профиль в памяти не найден — не меняю"); return; }
     uintptr_t base = gCoinAddr - 0x100; float fl[7] = {0};
     if (!SMURead(base + 0xd8, fl, 28)) return;
@@ -400,6 +474,7 @@ static void SMUAddTeamPower(BOOL uncommon, float delta) {
     int c = -1, nz = 0;
     for (int i = 0; i < 7; i++) { if (fl[i] != 0) nz++; if (c < 0 && want > 0 && fl[i] == want) c = i; }
     if (c < 0 && nz == 1) for (int i = 0; i < 7; i++) if (fl[i] != 0) c = i;
+    if (c < 0 && SMULoadPowerSlot() >= 0 && fl[SMULoadPowerSlot()] > 0) c = SMULoadPowerSlot();
     if (c < 0 && want > 0) { float best = 1e9f; for (int i = 0; i < 7; i++) if (fl[i] > 0 && fabsf(fl[i] - want) < best) { best = fabsf(fl[i] - want); c = i; } }
     int slot = uncommon ? (c == 0 ? 6 : -1) : c;
     SMULog(@"   -> сила по рарностям: %.1f %.1f %.1f %.1f %.1f %.1f %.1f (Common из Backup %.1f, слот Common %d) -> слот %d", fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], want, c, slot);
@@ -464,7 +539,7 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
     SMULogFlush();
     if (!allowAdd) return @"NEW";
     if (!all.length) return @"список костюмов пуст — не рискую";
-    if ([SMUConfig()[@"portal_add_new"] isEqual:@NO] || [SMUConfig()[@"portal_add_new"] isEqual:@0]) return @"костюма нет в инвентаре; добавление новых отключено (в smu_mock.json сейчас выключено \"portal_add_new\": false)";
+    if (![SMUConfig()[@"portal_add_new"] boolValue]) return @"костюма нет в инвентаре; добавление новых отключено (в smu_mock.json загрузчик игры пока роняет её — включается \"portal_add_new\": true)";
     { int ex = SMUCostumeDefExists(name, slide);
       SMULog(@"      определение костюма %@ в базе игры: %@", name, ex == 1 ? @"есть" : (ex == 0 ? @"НЕТ" : @"не проверено")); SMULogFlush();
       if (ex == 0) return @"в базе игры нет определения этого костюма (иначе игра вылетит) — нужно настоящее имя из данных игры"; }
@@ -773,6 +848,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSData *bd = [NSJSONSerialization dataWithJSONObject:preq[@"data"] options:0 error:nil];
             gSMUBackup = bd ? [NSJSONSerialization JSONObjectWithData:bd options:NSJSONReadingMutableContainers error:nil] : nil;
             SMULog(@"   -> backup stored: coins=%@", gSMUBackup[@"Profile"][@"Coins"]);
+            SMUSaveBackup();
         }
         if ([lp hasSuffix:@"/validation/rankup.php"]) {
             SMUScanIfRequested(YES);
