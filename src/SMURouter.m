@@ -368,6 +368,57 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     SMULog(@"   -> RankUp в памяти игры: ранг %d->%d, x%.1f->x%.1f, карты %d->%d", rank, nrank, mult, nmult, cards, ncards);
     return nil;
 }
+
+// ---- Выдача награды портала прямо в памяти игры ----
+// Менеджер инвентаря: функция 0x1003d7444. Вектор костюмов — mgr+0x38 (элементы по 16 байт: shared_ptr {obj, ctrl}).
+// Имя костюма: obj+0 -> def, std::string по def+8 (геттер 0x100228d18). Поля костюма: +0x14 карты, +0x18 ранг, +0x28 множитель.
+// Если костюма нет — вызываем загрузчик 0x1006dc588(mgr, std::string*) со строкой "имя:карты:ранг:время:множитель,..." для ВСЕХ костюмов
+// (загрузчик собирает список заново из переданной строки).
+static NSString *SMUReadStdString(uintptr_t sp) {
+    uint8_t b17 = 0; if (!SMURead(sp + 0x17, &b17, 1)) return nil;
+    uintptr_t ptr = sp; size_t len = b17;
+    if (b17 & 0x80) { if (!SMURead(sp, &ptr, 8) || !SMURead(sp + 8, &len, 8)) return nil; }
+    if (len == 0 || len > 128) return nil;
+    char buf[129] = {0}; if (!SMURead(ptr, buf, len)) return nil;
+    return [NSString stringWithUTF8String:buf];
+}
+static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+    uintptr_t mgr = (uintptr_t)getMgr();
+    if (!mgr) return @"менеджер инвентаря не найден";
+    uintptr_t b = 0, e = 0;
+    if (!SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b || (e - b) / 16 > 5000) return @"вектор костюмов не читается";
+    NSMutableString *all = [NSMutableString string];
+    uintptr_t found = 0;
+    for (uintptr_t it = b; it < e; it += 16) {
+        uintptr_t obj = 0, def = 0;
+        if (!SMURead(it, &obj, 8) || !obj || !SMURead(obj, &def, 8) || !def) continue;
+        NSString *n = SMUReadStdString(def + 8);
+        if (!n) continue;
+        int32_t cards = 0, rank = 0; float mult = 0;
+        SMURead(obj + 0x14, &cards, 4); SMURead(obj + 0x18, &rank, 4); SMURead(obj + 0x28, &mult, 4);
+        if ([n isEqualToString:name]) found = obj;
+        [all appendFormat:@"%@:%d:%d:%ld:%.6f,", n, cards, rank, (long)time(NULL), mult];
+    }
+    if (found) {
+        int32_t cards = 0; SMURead(found + 0x14, &cards, 4);
+        *(int32_t *)(found + 0x14) = cards + (int32_t)amount;
+        SMULog(@"   -> портал: костюм %@ уже есть, карты %d -> %d", name, cards, (int)(cards + amount));
+        return nil;
+    }
+    if (!all.length) return @"список костюмов пуст — не рискую";
+    [all appendFormat:@"%@:%ld:1:%ld:2.000000,933582576,20", name, (long)amount, (long)time(NULL)];
+    NSData *d = [all dataUsingEncoding:NSUTF8StringEncoding];
+    char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
+    uint64_t sw[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
+    // раскладка libc++ (long): [0]=ptr, [8]=size, [16]=cap|1<<63
+    void (*load)(uintptr_t, void *) = (void (*)(uintptr_t, void *))(0x1006dc588 + slide);
+    void (^go)(void) = ^{ load(mgr, sw); };
+    if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
+    SMULog(@"   -> портал: костюма %@ не было, добавлен (карты %ld, ранг 1, x2)", name, (long)amount);
+    return nil;
+}
 // Возвращает nil, если апгрейд разрешён (и применяет его к сохранённому состоянию), иначе — причину отказа.
 static NSString *SMUCheckAndApplyRankUp(NSString *sid) {
     NSMutableDictionary *inv = gSMUBackup[@"Inventory"], *prof = gSMUBackup[@"Profile"];
@@ -738,17 +789,20 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             // Пузырьки не списываем (по просьбе). Награда: случайный костюм из "portal_costumes" (по умолчанию — известные id).
             // Пул «Standard Rookie» по экрану игры: четыре обычных по 100 карт и два необычных по 45 карт.
             // id необычных («Человек-Паук» и «Бен Рейли») неизвестны — добавь в smu_mock.json: "portal_pool": [{"item":"Costume_..._U","amount":45}].
-            NSMutableArray *pool = [@[
-                @{@"item": @"Costume_SecretWar_C", @"amount": @100}, @{@"item": @"Costume_FutureFoundation_C", @"amount": @100},
-                @{@"item": @"Costume_HouseOfM_C", @"amount": @100}, @{@"item": @"Costume_MangaVerse_C", @"amount": @100}] mutableCopy];
-            id pc = SMUConfig()[@"portal_pool"];
-            if ([pc isKindOfClass:[NSArray class]]) for (id e in pc) if ([e isKindOfClass:[NSDictionary class]] && e[@"item"]) [pool addObject:e];
-            NSDictionary *pick = pool[arc4random_uniform((uint32_t)pool.count)];
+            // Пул из GameData.json (Portal_Standard_00, RewardObject): "id:карты" и вес выпадения (сумма 100).
+            NSArray *pool = @[
+                @{@"item": @"Costume_SecretWar_C", @"amount": @100, @"w": @15}, @{@"item": @"Costume_FutureFoundation_C", @"amount": @100, @"w": @15},
+                @{@"item": @"Costume_HouseOfM_C", @"amount": @100, @"w": @15}, @{@"item": @"Costume_MangaVerse_C", @"amount": @100, @"w": @15},
+                @{@"item": @"Costume_Amazing_UC", @"amount": @45, @"w": @20}, @{@"item": @"Costume_BenReily_UC", @"amount": @45, @"w": @20}];
+            int total = 0; for (NSDictionary *e in pool) total += [e[@"w"] intValue];
+            int roll = (int)arc4random_uniform((uint32_t)total); NSDictionary *pick = pool.lastObject;
+            for (NSDictionary *e in pool) { roll -= [e[@"w"] intValue]; if (roll < 0) { pick = e; break; } }
             NSString *item = pick[@"item"]; NSNumber *amt = [pick[@"amount"] isKindOfClass:[NSNumber class]] ? pick[@"amount"] : @100;
             NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithDictionary:@{
                 @"success": @1,
                 @"processedRewards": @[@{@"item": item, @"Amount": amt, @"quantity": amt}]}];
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
+            { NSString *ge = SMUGrantCostumeInGame(item, [amt integerValue]); if (ge) SMULog(@"   -> портал: выдача не удалась: %@", ge); }
             SMULog(@"   -> portal OpenPortal %@ content_id=%@ -> награда %@ x%@ (пузырьки не списываются)", preq[@"portal_name"], preq[@"content_id"], item, amt);
             return SMUPortalResponseRaw(rv);
         }
