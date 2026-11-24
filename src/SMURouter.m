@@ -349,6 +349,20 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     if (haveLive) { *(int32_t *)gCoinAddr = liveCoins - needM; gCoinExpected = liveCoins - needM;
         { NSString *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
           [[NSString stringWithFormat:@"%d", liveCoins - needM] writeToFile:[d stringByAppendingPathComponent:@"smu_coins.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil]; } SMULog(@"   -> пузырьки: %d -> %d", liveCoins, liveCoins - needM); }
+    // Командная сила = сумма 7 float по рарностям в объекте профиля: base+0xd8 .. base+0xf4 (геттер 0x100386de0 «inventory_power_sum»),
+    // где base = адрес баланса - 0x100. Слот обычной редкости определяем по значению из Backup.php (_inventoryPower.Common).
+    if (!gPowerAddr && gCoinAddr) {
+        uintptr_t base = gCoinAddr - 0x100; float fl[7] = {0};
+        if (SMURead(base + 0xd8, fl, 28)) {
+            NSDictionary *ip = [gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Profile"][@"_inventoryPower"] : nil;
+            float want = [ip[@"Common"] floatValue];
+            int pick = -1, nz = 0;
+            for (int i = 0; i < 7; i++) { if (fl[i] != 0) nz++; if (pick < 0 && want > 0 && fl[i] == want) pick = i; }
+            if (pick < 0 && nz == 1) for (int i = 0; i < 7; i++) if (fl[i] != 0) pick = i;
+            SMULog(@"   -> сила по рарностям: %.1f %.1f %.1f %.1f %.1f %.1f %.1f (Common из Backup: %.1f) -> слот %d", fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], want, pick);
+            if (pick >= 0) gPowerAddr = base + 0xd8 + 4 * pick;
+        }
+    }
     float pw = 0;
     if (gPowerAddr && SMURead(gPowerAddr, &pw, 4)) { *(float *)gPowerAddr = pw + 1.0f; SMULog(@"   -> командная сила: %.1f -> %.1f", pw, pw + 1.0f); }
     SMULog(@"   -> RankUp в памяти игры: ранг %d->%d, x%.1f->x%.1f, карты %d->%d", rank, nrank, mult, nmult, cards, ncards);
