@@ -21,6 +21,11 @@
 // Возвращает {"ok":BOOL,"error":..,"price":..,"currency":..,"balance":..,"inventory":{..}}.
 - (NSDictionary *)purchaseItem:(NSString *)itemId;
 
+// Костюмы игрока в строгом формате "ID:cards:rank:timestamp:spidey_power,seed,stamina".
+// Хранятся в inventory["Costumes"] (ключ "inventory", не "_inventory") и уходят игре в документе профиля.
+- (NSString *)costumeLineForId:(NSString *)sid;
+- (void)setCostumeLine:(NSString *)line forId:(NSString *)sid;
+
 // Для отладки (/__smu/profile).
 - (NSDictionary *)snapshot;
 @end

@@ -63,6 +63,18 @@
     [data writeToFile:_path atomically:YES];
 }
 
+- (NSString *)costumeLineForId:(NSString *)sid {
+    @synchronized (self) { id c = _inventory[@"Costumes"]; return [c isKindOfClass:[NSDictionary class]] ? c[sid] : nil; }
+}
+
+- (void)setCostumeLine:(NSString *)line forId:(NSString *)sid {
+    @synchronized (self) {
+        NSMutableDictionary *c = [_inventory[@"Costumes"] isKindOfClass:[NSDictionary class]] ? [_inventory[@"Costumes"] mutableCopy] : [NSMutableDictionary dictionary];
+        c[sid] = line; _inventory[@"Costumes"] = c;
+        [self save];
+    }
+}
+
 - (NSDictionary *)inventory {
     @synchronized (self) { return [_inventory copy]; }
 }

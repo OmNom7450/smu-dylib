@@ -168,19 +168,29 @@ static void SMULoadBackupIfNeeded(void) {
     id o = [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil];
     if ([o isKindOfClass:[NSMutableDictionary class]]) { gSMUBackup = o; SMULog(@"   -> Backup поднят с диска: coins=%@", gSMUBackup[@"Profile"][@"Coins"]); }
 }
-static NSDictionary *SMURankRule(NSInteger rank) {
-    // По умолчанию известно только правило ранг 1 -> 2: 100 карт, 150 пузырьков. Переопределение: "rankup_rules" в smu_mock.json,
-    // например {"1":{"cards":100,"coins":150},"2":{"cards":200,"coins":300}}.
-    id r = SMUConfig()[@"rankup_rules"];
-    if ([r isKindOfClass:[NSDictionary class]]) {
-        id x = r[[NSString stringWithFormat:@"%ld", (long)rank]];
-        if ([x isKindOfClass:[NSDictionary class]]) return x;
-    }
-    // Обычная редкость (по экранам игры): ранг 1->2 — 100 карт и 150 пузырьков (x2->x3), ранг 2->3 — 200 карт и 300 пузырьков (x3->x4);
-    // ранг 3 (три звезды) — максимальный. Цены других редкостей неизвестны.
-    if (rank == 1) return @{@"cards": @100, @"coins": @150};
-    if (rank == 2) return @{@"cards": @200, @"coins": @300};
-    return nil;
+// Оригинальная таблица Ranks из GameData.json: индекс 0 — обычные (_C), индекс 1 — необычные (_UC).
+// Duplicates[r] / DuplicatesSoft[r] — карты / пузырьки для повышения с ранга r на r+1 (-1 — дальше нельзя), RankPower[r-1] — множитель
+// на ранге r, StaminaAmount[r-1] — выносливость, VialExtraDuplicate — пузырьков за лишнюю карту на максимальном ранге.
+static NSDictionary *SMURanksTable(NSInteger idx) {
+    static NSArray *t = nil;
+    if (!t) t = @[
+        @{@"Duplicates": @[@-1,@100,@200,@-1,@-1,@-1,@-1,@-1,@-1], @"DuplicatesSoft": @[@-1,@150,@300,@-1,@-1,@-1,@-1,@-1,@-1],
+          @"RankPower": @[@2.0,@3.0,@4.0,@-1.0,@-1.0,@-1.0,@-1.0,@-1.0,@-1.0], @"StaminaAmount": @[@20,@20,@20,@-1,@-1,@-1,@-1,@-1,@-1],
+          @"StaminaTime": @[@10,@10,@10,@-1,@-1,@-1,@-1,@-1,@-1], @"VialExtraDuplicate": @1},
+        @{@"Duplicates": @[@-1,@45,@90,@135,@-1,@-1,@-1,@-1,@-1], @"DuplicatesSoft": @[@-1,@500,@1250,@3000,@-1,@-1,@-1,@-1,@-1],
+          @"RankPower": @[@3.5,@5.0,@6.5,@8.0,@-1.0,@-1.0,@-1.0,@-1.0,@-1.0], @"StaminaAmount": @[@20,@20,@20,@20,@-1,@-1,@-1,@-1,@-1],
+          @"StaminaTime": @[@10,@10,@10,@10,@-1,@-1,@-1,@-1,@-1], @"VialExtraDuplicate": @5}];
+    return t[idx == 1 ? 1 : 0];
+}
+static NSInteger SMURarityIndex(NSString *sid) { return [sid hasSuffix:@"_UC"] ? 1 : 0; }
+// Правило повышения костюма sid с ранга rank: {cards, coins, power (новый множитель), dpower (прирост)}; nil — максимальный ранг.
+static NSDictionary *SMURankRuleFor(NSString *sid, NSInteger rank) {
+    NSDictionary *t = SMURanksTable(SMURarityIndex(sid));
+    if (rank < 1 || rank >= (NSInteger)[t[@"Duplicates"] count]) return nil;
+    NSInteger c = [t[@"Duplicates"][rank] integerValue], m = [t[@"DuplicatesSoft"][rank] integerValue];
+    if (c < 0) return nil;
+    double np = [t[@"RankPower"][rank] doubleValue], op = [t[@"RankPower"][rank - 1] doubleValue];
+    return @{@"cards": @(c), @"coins": @(m), @"power": @(np), @"dpower": @(np - op)};
 }
 
 // ---- Применение апгрейда прямо в памяти игры ----
@@ -357,6 +367,7 @@ static int SMULoadPowerSlot(void) {
     if (gPowerSlot < 0 && [[NSUserDefaults standardUserDefaults] objectForKey:@"smu_power_slot"]) gPowerSlot = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"smu_power_slot"];
     return gPowerSlot;
 }
+static NSString *SMUReadStdString(uintptr_t sp);
 // Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
 static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     SMULoadBackupIfNeeded();
@@ -370,10 +381,14 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     if (!SMURead(obj + 0x10, &f10, 4) || !SMURead(obj + 0x14, &cards, 4) || !SMURead(obj + 0x18, &rank, 4) || !SMURead(obj + 0x28, &mult, 4))
         return @"объект костюма недоступен";
     SMULog(@"   -> костюм в памяти: +0x10=%d, карты(+0x14)=%d, ранг=%d, x%.2f", f10, cards, rank, mult);
-    if (rank < 1 || rank > 3 || mult < 1.0f || mult > 10.0f || cards < 0 || cards > 100000)
+    NSString *curSid = nil;
+    { uintptr_t df = 0; if (SMURead(obj, &df, 8) && df) curSid = SMUReadStdString(df + 8); }
+    if (!curSid) curSid = @"Costume_X_C";
+    SMULog(@"   -> костюм: %@ (таблица Ranks[%ld])", curSid, (long)SMURarityIndex(curSid));
+    if (rank < 1 || rank > 9 || mult < 1.0f || mult > 20.0f || cards < 0 || cards > 100000)
         return [NSString stringWithFormat:@"странные значения (ранг %d, x%.2f, карты %d) — не трогаю", rank, mult, cards];
-    if (rank >= 3) { if (refused) *refused = YES; return @"костюм уже на максимальном ранге (3)"; }
-    NSDictionary *rule = SMURankRule(rank);
+    NSDictionary *rule = SMURankRuleFor(curSid, rank);
+    if (!rule) { if (refused) *refused = YES; return [NSString stringWithFormat:@"костюм уже на максимальном ранге (%d)", rank]; }
     int32_t needC = rule ? (int32_t)[rule[@"cards"] integerValue] : 0, needM = rule ? (int32_t)[rule[@"coins"] integerValue] : 0;
     if (cards < needC) {
         if (refused) *refused = YES;
@@ -416,7 +431,7 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
         SMULog(@"   -> пузырьки не проверены: адрес баланса не найден и Backup.php не приходил");
     }
     int32_t ncards = cards - needC, nrank = rank + 1;
-    float nmult = mult + 1.0f;
+    float nmult = [rule[@"power"] floatValue];
     *(int32_t *)(obj + 0x14) = ncards;
     *(int32_t *)(obj + 0x18) = nrank;
     *(float *)(obj + 0x28) = nmult;
@@ -440,7 +455,8 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
         }
     }
     float pw = 0;
-    if (gPowerAddr && SMURead(gPowerAddr, &pw, 4)) { *(float *)gPowerAddr = pw + 1.0f; SMULog(@"   -> командная сила: %.1f -> %.1f", pw, pw + 1.0f); }
+    float dpw = [rule[@"dpower"] floatValue];
+    if (gPowerAddr && SMURead(gPowerAddr, &pw, 4)) { *(float *)gPowerAddr = pw + dpw; SMULog(@"   -> командная сила: %.1f -> %.1f", pw, pw + dpw); }
     // Держим сохранённую копию в актуальном состоянии: следующий запуск без Backup.php всё равно найдёт профиль.
     { NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
       int32_t lc = 0; if (bp && gCoinAddr && SMURead(gCoinAddr, &lc, 4)) bp[@"Coins"] = @(lc);
@@ -535,7 +551,16 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
             [all appendFormat:@"%@:%d:%d:%ld:%.6f%@,", n, cards, rank, (long)time(NULL), mult, tail]; }
     }
     if (found) {
-        int32_t cards = 0; SMURead(found + 0x14, &cards, 4);
+        int32_t cards = 0, rk = 0; SMURead(found + 0x14, &cards, 4); SMURead(found + 0x18, &rk, 4);
+        if (!SMURankRuleFor(name, rk)) {
+            // Максимальный ранг: лишние карты превращаются в пузырьки (VialExtraDuplicate за карту).
+            int32_t extra = (int32_t)(amount * [SMURanksTable(SMURarityIndex(name))[@"VialExtraDuplicate"] integerValue]);
+            if (!gCoinAddr) { int nh = 0; uintptr_t a = SMUFindProfileHeuristic(&nh); if (a) gCoinAddr = a; }
+            int32_t lc = 0;
+            if (gCoinAddr && SMURead(gCoinAddr, &lc, 4) && lc >= 0 && lc < 100000000) { *(int32_t *)gCoinAddr = lc + extra; SMULog(@"   -> портал: %@ на максимальном ранге, %ld карт -> %d пузырьков (%d -> %d)", name, (long)amount, extra, lc, lc + extra); }
+            else SMULog(@"   -> портал: %@ на максимальном ранге, карты -> %d пузырьков, но баланс в памяти не найден", name, extra);
+            return nil;
+        }
         *(int32_t *)(found + 0x14) = cards + (int32_t)amount;
         SMULog(@"   -> портал: костюм %@ уже есть, карты %d -> %d", name, cards, (int)(cards + amount));
         return nil;
@@ -567,11 +592,55 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
     SMUAddTeamPower(isUC, newMult);
     return nil;
 }
+// ---- Регистрация нового костюма через JSON-профиль (без вызова нативного загрузчика, который роняет игру) ----
+// Строка костюма: "ID:cards:rank:timestamp:spidey_power,seed,stamina" (spidey_power = RankPower[0], stamina = StaminaAmount[0] из Ranks).
+// Запись идёт в inventory["Costumes"] (не "_inventory") профиля сервера, копию Backup.php и документ профиля, который отдаётся игре.
+static NSString *SMUNewCostumeLine(NSString *sid) {
+    NSDictionary *t = SMURanksTable(SMURarityIndex(sid));
+    return [NSString stringWithFormat:@"%@:0:1:%ld:%.6f,%u,%ld", sid, (long)time(NULL), [t[@"RankPower"][0] doubleValue],
+            1000000 + arc4random_uniform(9000000), (long)[t[@"StaminaAmount"][0] integerValue]];
+}
+static void SMUStoreCostumeLine(NSString *sid, NSString *line) {
+    [[SMUProfile shared] setCostumeLine:line forId:sid];
+    SMULoadBackupIfNeeded();
+    NSMutableDictionary *inv = [gSMUBackup[@"Inventory"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Inventory"] : nil;
+    if (inv) {
+        NSMutableDictionary *c = [inv[@"Costumes"] isKindOfClass:[NSDictionary class]] ? [inv[@"Costumes"] mutableCopy] : [NSMutableDictionary dictionary];
+        c[sid] = line; inv[@"Costumes"] = c; SMUSaveBackup();
+    }
+}
+// Возвращает строку костюма для ответа портала. Новый — создаётся (0 карт, ранг 1); уже записанный — +amount карт (на максимальном
+// ранге вместо карт — пузырьки, *vials). memoryOwned: костюм уже есть в памяти игры (карты там прибавлены отдельно).
+static NSString *SMUPortalRegisterCostume(NSString *sid, NSInteger amount, BOOL memoryOwned, NSInteger *vials) {
+    NSString *line = [[SMUProfile shared] costumeLineForId:sid];
+    if (!line) { SMULoadBackupIfNeeded(); id c = gSMUBackup[@"Inventory"][@"Costumes"]; if ([c isKindOfClass:[NSDictionary class]]) line = c[sid]; }
+    if (!line) {
+        line = SMUNewCostumeLine(sid);
+        SMUStoreCostumeLine(sid, line);
+        SMULog(@"   -> портал: НОВЫЙ костюм записан в профиль: %@", line);
+        return line;
+    }
+    NSMutableArray *parts = [[line componentsSeparatedByString:@":"] mutableCopy];
+    if (parts.count < 5) return line;
+    NSInteger cards = [parts[1] integerValue], rank = [parts[2] integerValue];
+    if (!SMURankRuleFor(sid, rank)) {
+        if (vials) *vials = amount * [SMURanksTable(SMURarityIndex(sid))[@"VialExtraDuplicate"] integerValue];
+        SMULog(@"   -> портал: %@ на максимальном ранге — карты в пузырьки: %ld", sid, (long)(vials ? *vials : 0));
+        return line;
+    }
+    parts[1] = @(cards + amount).stringValue;
+    line = [parts componentsJoinedByString:@":"];
+    SMUStoreCostumeLine(sid, line);
+    SMULog(@"   -> портал: %@ уже есть в профиле, карты %ld -> %ld", sid, (long)cards, (long)(cards + amount));
+    return line;
+}
 // Если костюм уже есть — карты прибавляются сразу. Если нет — загрузчик костюмов вызывается через 3 секунды на главном потоке,
 // когда анимация портала уже идёт (загрузчик рассылает событие «инвентарь изменился», во время запроса это опасно).
 static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
     NSString *r = SMUGrantCostumeNow(name, amount, NO);
     if (![r isEqualToString:@"NEW"]) return r;
+    SMUPortalRegisterCostume(name, amount, NO, NULL); // безопасная регистрация через JSON-профиль
+    if (![SMUConfig()[@"portal_add_new"] boolValue]) return nil; // нативный загрузчик выключен (роняет игру)
     SMULog(@"   -> портал: костюма %@ нет, добавлю через 3 сек", name); SMULogFlush();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         NSString *e = SMUGrantCostumeNow(name, amount, YES);
@@ -591,8 +660,8 @@ static NSString *SMUCheckAndApplyRankUp(NSString *sid) {
     NSMutableArray *parts = [[cs componentsSeparatedByString:@":"] mutableCopy];
     if (parts.count < 5) return nil;
     NSInteger cards = [parts[1] integerValue], rank = [parts[2] integerValue], coins = [prof[@"Coins"] integerValue];
-    NSDictionary *rule = SMURankRule(rank);
-    if (!rule) return [NSString stringWithFormat:@"нет правила для ранга %ld", (long)rank];
+    NSDictionary *rule = SMURankRuleFor(sid, rank);
+    if (!rule) return [NSString stringWithFormat:@"нет правила для ранга %ld (максимальный ранг)", (long)rank];
     NSInteger needC = [rule[@"cards"] integerValue], needM = [rule[@"coins"] integerValue];
     if (cards < needC || coins < needM)
         return [NSString stringWithFormat:@"не хватает: карты %ld/%ld, пузырьки %ld/%ld", (long)cards, (long)needC, (long)coins, (long)needM];
@@ -600,7 +669,7 @@ static NSString *SMUCheckAndApplyRankUp(NSString *sid) {
     parts[2] = @(rank + 1).stringValue;
     // Пятое поле начинается с множителя очков ("2.000000,846638503,20"): на ранге 1 он 2.0, на ранге 2 — 3.0 (экран показывает «X2 -> X3»).
     { NSMutableArray *t = [[parts[4] componentsSeparatedByString:@","] mutableCopy];
-      if (t.count) { t[0] = [NSString stringWithFormat:@"%.6f", [t[0] doubleValue] + 1.0]; parts[4] = [t componentsJoinedByString:@","]; } }
+      if (t.count) { t[0] = [NSString stringWithFormat:@"%.6f", [rule[@"power"] doubleValue]]; parts[4] = [t componentsJoinedByString:@","]; } }
     NSMutableDictionary *c = [inv[@"Costumes"] mutableCopy];
     c[sid] = [parts componentsJoinedByString:@":"];
     inv[@"Costumes"] = c;
@@ -965,6 +1034,10 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 @"processedRewards": @[@{@"item": item, @"Amount": amt, @"quantity": amt}]}];
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             { NSString *ge = SMUGrantCostumeInGame(item, [amt integerValue]); if (ge) SMULog(@"   -> портал: выдача не удалась: %@", ge); }
+            { // Обновлённая строка костюма из профиля сервера — в ответ портала (отключить: "portal_return_inventory": false)
+              NSString *cl = [[SMUProfile shared] costumeLineForId:item];
+              id ri = SMUConfig()[@"portal_return_inventory"];
+              if (cl && !([ri isKindOfClass:[NSNumber class]] && ![ri boolValue])) { rv[@"inventory"] = @{@"Costumes": @{item: cl}}; SMULog(@"   -> в ответе портала inventory.Costumes: %@", cl); } }
             SMULog(@"   -> portal OpenPortal %@ content_id=%@ -> награда %@ x%@ (пузырьки не списываются)", preq[@"portal_name"], preq[@"content_id"], item, amt);
             return SMUPortalResponseRaw(rv);
         }
