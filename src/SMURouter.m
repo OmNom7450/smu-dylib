@@ -542,6 +542,7 @@ static int SMUCostumeDefExists(NSString *name, intptr_t slide) {
     free(mem);
     return r.a ? 1 : 0;
 }
+static void SMUStoreCostumeLine(NSString *sid, NSString *line);
 static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allowAdd) {
     SMULog(@"   -> портал: выдача %@ x%ld — начало", name, (long)amount); SMULogFlush();
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
@@ -582,6 +583,14 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
         }
         *(int32_t *)(found + 0x14) = cards + (int32_t)amount;
         SMULog(@"   -> портал: костюм %@ уже есть, карты %d -> %d", name, cards, (int)(cards + amount));
+        { // Сразу пишем костюм в inventory.Costumes профиля сервера (строка ID:cards:rank:timestamp:spidey_power,seed,stamina)
+          int32_t rk2 = 0; float m2 = 0; SMURead(found + 0x18, &rk2, 4); SMURead(found + 0x28, &m2, 4);
+          NSString *old = [[SMUProfile shared] costumeLineForId:name]; NSString *tail = nil;
+          if (!old) { id c = gSMUBackup[@"Inventory"][@"Costumes"]; if ([c isKindOfClass:[NSDictionary class]]) old = c[name]; }
+          if (old) { NSArray *tp = [old componentsSeparatedByString:@","]; if (tp.count >= 3) tail = [NSString stringWithFormat:@"%@,%@", tp[1], tp[2]]; }
+          if (!tail) tail = [NSString stringWithFormat:@"%u,%ld", 1000000 + arc4random_uniform(9000000), (long)[SMURanksTable(SMURarityIndex(name))[@"StaminaAmount"][0] integerValue]];
+          NSString *ln = [NSString stringWithFormat:@"%@:%d:%d:%ld:%.6f,%@", name, cards + (int32_t)amount, rk2, (long)time(NULL), m2, tail];
+          SMUStoreCostumeLine(name, ln); SMULog(@"   -> inventory.Costumes[%@] = %@", name, ln); }
         return nil;
     }
     SMULogFlush();
@@ -657,6 +666,8 @@ static NSString *SMUPortalRegisterCostume(NSString *sid, NSInteger amount, BOOL 
 // когда анимация портала уже идёт (загрузчик рассылает событие «инвентарь изменился», во время запроса это опасно).
 static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
     NSString *r = SMUGrantCostumeNow(name, amount, NO);
+    // Паука нет в памяти игры (или память не прочиталась) — записываем в inventory.Costumes сразу, в момент запроса открытия портала.
+    if (r && ![r isEqualToString:@"NEW"]) { SMULog(@"   -> портал: память игры недоступна (%@) — костюм записываю в профиль", r); SMUPortalRegisterCostume(name, amount, NO, NULL); return r; }
     if (![r isEqualToString:@"NEW"]) return r;
     SMUPortalRegisterCostume(name, amount, NO, NULL); // безопасная регистрация через JSON-профиль
     if (![SMUConfig()[@"portal_add_new"] boolValue]) return nil; // нативный загрузчик выключен (роняет игру)
