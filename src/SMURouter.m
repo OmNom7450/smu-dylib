@@ -361,9 +361,9 @@ static uintptr_t SMUFindProfileHeuristic(int *count) {
     NSMutableArray *good = [NSMutableArray array];
     for (NSNumber *h in hits) {
         int32_t w[3] = {0};
-        if (!SMURead((uintptr_t)(h.unsignedLongLongValue - 8), w, 12)) continue;
-        if (w[2] <= 0) continue;
-        if (rp && (w[0] != (int32_t)[rp[@"Cash"] integerValue] || w[1] != (int32_t)[rp[@"Keys"] integerValue])) continue;
+        if (!SMURead((uintptr_t)(h.unsignedLongLongValue - 4), w, 12)) continue; // w[0]=Cash, w[1]=Coins, w[2]=Keys
+        if (w[1] <= 0) continue;
+        if (rp && (w[0] != (int32_t)[rp[@"Cash"] integerValue] || w[2] != (int32_t)[rp[@"Keys"] integerValue])) continue;
         [good addObject:h];
     }
     SMULog(@"      кандидатов профиля: всего %lu, после отбора %lu", (unsigned long)hits.count, (unsigned long)good.count);
