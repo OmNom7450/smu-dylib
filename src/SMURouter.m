@@ -8,6 +8,53 @@
 
 static SMUResponse *SMUJSONResponse(id obj);  // определена ниже
 
+// ---- Запись места падения игры ----
+// Обработчик SIGSEGV/SIGBUS/SIGILL/SIGABRT пишет в Documents/smu_crash.txt адреса (за вычетом слайда основного образа, т.е. как в
+// дизассемблере 0x1xxxxxxxx) и копирует их в smu_mock.log при следующем запуске. Так причина вылета видна без отчёта .ips.
+#import <signal.h>
+#import <unistd.h>
+#import <fcntl.h>
+#import <execinfo.h>
+#import <mach-o/dyld.h>
+static int gCrashFd = -1;
+static void SMUCrashHandler(int sig, siginfo_t *info, void *uctx) {
+    char b[1024]; int n = 0;
+    intptr_t sl = _dyld_get_image_vmaddr_slide(0);
+    void *bt[24]; int cnt = backtrace(bt, 24);
+    n = snprintf(b, sizeof b, "CRASH sig=%d addr=0x%lx slide=0x%lx frames=%d\n", sig, (unsigned long)info->si_addr, (unsigned long)sl, cnt);
+    if (gCrashFd >= 0) write(gCrashFd, b, n);
+    for (int i = 0; i < cnt; i++) {
+        n = snprintf(b, sizeof b, "  #%d 0x%lx (static 0x%lx)\n", i, (unsigned long)bt[i], (unsigned long)((intptr_t)bt[i] - sl));
+        if (gCrashFd >= 0) write(gCrashFd, b, n);
+    }
+    if (gCrashFd >= 0) fsync(gCrashFd);
+    signal(sig, SIG_DFL); raise(sig);
+}
+static NSString *SMUCrashPath(void) {
+    NSString *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return [d stringByAppendingPathComponent:@"smu_crash.txt"];
+}
+__attribute__((constructor)) static void SMUInstallCrashHandler(void) {
+    @autoreleasepool {
+        gCrashFd = open(SMUCrashPath().fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    }
+    struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = SMUCrashHandler; sa.sa_flags = SA_SIGINFO; sigemptyset(&sa.sa_mask);
+    int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGTRAP};
+    for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
+}
+// Переносит запись о падении предыдущего запуска в основной лог.
+static void SMUReportPreviousCrash(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *t = [NSString stringWithContentsOfFile:SMUCrashPath() encoding:NSUTF8StringEncoding error:nil];
+        if (t.length) {
+            SMULog(@"=== ПАДЕНИЕ В ПРОШЛОМ ЗАПУСКЕ ===\n%@", t);
+            ftruncate(gCrashFd, 0);
+        }
+    });
+}
+
+
 static NSString *SMUContentTypeForFile(NSString *file) {
     NSString *ext = file.pathExtension.lowercaseString;
     if ([ext isEqualToString:@"json"]) return @"application/json; charset=utf-8";
@@ -786,6 +833,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                               path:(NSString *)path
                              query:(NSString *)query
                               body:(NSData *)body {
+    SMUReportPreviousCrash();
     NSString *lastRaw = path.lastPathComponent ?: @"";
     NSString *last = lastRaw.lowercaseString;
     NSString *bodyStr = @"";
