@@ -1,6 +1,7 @@
 #import "SMURouter.h"
 #import "SMUCommon.h"
 #import "SMUProfile.h"
+#import "SMUGameData.h"
 
 @implementation SMUResponse
 @end
@@ -173,16 +174,17 @@ static void SMULoadBackupIfNeeded(void) {
 // на ранге r, StaminaAmount[r-1] — выносливость, VialExtraDuplicate — пузырьков за лишнюю карту на максимальном ранге.
 static NSDictionary *SMURanksTable(NSInteger idx) {
     static NSArray *t = nil;
-    if (!t) t = @[
-        @{@"Duplicates": @[@-1,@100,@200,@-1,@-1,@-1,@-1,@-1,@-1], @"DuplicatesSoft": @[@-1,@150,@300,@-1,@-1,@-1,@-1,@-1,@-1],
-          @"RankPower": @[@2.0,@3.0,@4.0,@-1.0,@-1.0,@-1.0,@-1.0,@-1.0,@-1.0], @"StaminaAmount": @[@20,@20,@20,@-1,@-1,@-1,@-1,@-1,@-1],
-          @"StaminaTime": @[@10,@10,@10,@-1,@-1,@-1,@-1,@-1,@-1], @"VialExtraDuplicate": @1},
-        @{@"Duplicates": @[@-1,@45,@90,@135,@-1,@-1,@-1,@-1,@-1], @"DuplicatesSoft": @[@-1,@500,@1250,@3000,@-1,@-1,@-1,@-1,@-1],
-          @"RankPower": @[@3.5,@5.0,@6.5,@8.0,@-1.0,@-1.0,@-1.0,@-1.0,@-1.0], @"StaminaAmount": @[@20,@20,@20,@20,@-1,@-1,@-1,@-1,@-1],
-          @"StaminaTime": @[@10,@10,@10,@10,@-1,@-1,@-1,@-1,@-1], @"VialExtraDuplicate": @5}];
-    return t[idx == 1 ? 1 : 0];
+    if (!t) t = [NSJSONSerialization JSONObjectWithData:[kSMURanksJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (idx < 0 || idx >= (NSInteger)t.count) idx = 0;
+    return t[idx];
 }
-static NSInteger SMURarityIndex(NSString *sid) { return [sid hasSuffix:@"_UC"] ? 1 : 0; }
+// Редкость по суффиксу id: _C — 1 (Ranks[0]), _UC — 2 (Ranks[1]), _R1.._R5 — 3..7 (Ranks[2..6]).
+static NSInteger SMURarityIndex(NSString *sid) {
+    if ([sid hasSuffix:@"_UC"]) return 1;
+    NSRange r = [sid rangeOfString:@"_R" options:NSBackwardsSearch];
+    if (r.location != NSNotFound && sid.length - r.location == 3) { unichar c = [sid characterAtIndex:r.location + 2]; if (c >= '1' && c <= '5') return 1 + (c - '0'); }
+    return 0;
+}
 // Правило повышения костюма sid с ранга rank: {cards, coins, power (новый множитель), dpower (прирост)}; nil — максимальный ранг.
 static NSDictionary *SMURankRuleFor(NSString *sid, NSInteger rank) {
     NSDictionary *t = SMURanksTable(SMURarityIndex(sid));
@@ -473,7 +475,12 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     }
     float pw = 0;
     float dpw = [rule[@"dpower"] floatValue];
-    if (gPowerAddr && SMURead(gPowerAddr, &pw, 4)) { *(float *)gPowerAddr = pw + dpw; SMULog(@"   -> командная сила: %.1f -> %.1f", pw, pw + dpw); }
+    uintptr_t padr = gPowerAddr; NSInteger ridx = SMURarityIndex(curSid);
+    // Слоты 7 float силы идут по редкости: Common, Uncommon, Rare1..Rare5. Слот Common известен (gPowerAddr); остальные — по смещению,
+    // только если Common лежит в слоте 0 (иначе порядок не подтверждён и силу не трогаем).
+    if (ridx > 0) padr = (gCoinAddr && SMULoadPowerSlot() == 0) ? gCoinAddr - 0x100 + 0xd8 + 4 * (uintptr_t)ridx : 0;
+    if (padr && SMURead(padr, &pw, 4)) { *(float *)padr = pw + dpw; SMULog(@"   -> командная сила (редкость %ld): %.1f -> %.1f", (long)ridx, pw, pw + dpw); }
+    else if (ridx > 0) SMULog(@"   -> командная сила: слот редкости %ld не подтверждён — не меняю", (long)ridx);
     // Держим сохранённую копию в актуальном состоянии: следующий запуск без Backup.php всё равно найдёт профиль.
     { NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
       int32_t lc = 0; if (bp && gCoinAddr && SMURead(gCoinAddr, &lc, 4)) bp[@"Coins"] = @(lc);
@@ -492,7 +499,7 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
 
 // Командная сила по рарностям: 7 float в профиле base+0xd8..0xf4, порядок как в Backup _inventoryPower (Common, Rare1..5, Uncommon).
 // Слот Common определяем по значению из Backup; Uncommon — слот 6 (если Common оказался в слоте 0, порядок совпадает с Backup).
-static void SMUAddTeamPower(BOOL uncommon, float delta) {
+static void SMUAddTeamPower(NSInteger ridx, float delta) {
     SMULoadBackupIfNeeded();
     NSDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Profile"] : nil;
     if (!gCoinAddr && bp) {
@@ -510,7 +517,7 @@ static void SMUAddTeamPower(BOOL uncommon, float delta) {
     if (c < 0 && nz == 1) for (int i = 0; i < 7; i++) if (fl[i] != 0) c = i;
     if (c < 0 && SMULoadPowerSlot() >= 0 && fl[SMULoadPowerSlot()] > 0) c = SMULoadPowerSlot();
     if (c < 0 && want > 0) { float best = 1e9f; for (int i = 0; i < 7; i++) if (fl[i] > 0 && fabsf(fl[i] - want) < best) { best = fabsf(fl[i] - want); c = i; } }
-    int slot = uncommon ? (c == 0 ? 6 : -1) : c;
+    int slot = ridx > 0 ? (c == 0 ? (int)ridx : -1) : c;
     SMULog(@"   -> сила по рарностям: %.1f %.1f %.1f %.1f %.1f %.1f %.1f (Common из Backup %.1f, слот Common %d) -> слот %d", fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], want, c, slot);
     if (slot < 0) return;
     *(float *)(base + 0xd8 + 4 * slot) = fl[slot] + delta;
@@ -600,7 +607,7 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
     { int ex = SMUCostumeDefExists(name, slide);
       SMULog(@"      определение костюма %@ в базе игры: %@", name, ex == 1 ? @"есть" : (ex == 0 ? @"НЕТ" : @"не проверено")); SMULogFlush();
       if (ex == 0) return @"в базе игры нет определения этого костюма (иначе игра вылетит) — нужно настоящее имя из данных игры"; }
-    BOOL isUC = [name hasSuffix:@"_UC"]; float newMult = isUC ? 3.5f : 2.0f;
+    float newMult = [SMURanksTable(SMURarityIndex(name))[@"RankPower"][0] floatValue];
     [all appendFormat:@"%@:0:1:%ld:%.6f,%u,20", name, (long)time(NULL), newMult, 1000000 + arc4random_uniform(9000000)];
     NSData *d = [all dataUsingEncoding:NSUTF8StringEncoding];
     char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
@@ -617,7 +624,7 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
       for (uintptr_t it = b2; it && it < e2; it += 16) { uintptr_t o = 0, df = 0;
           if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
           if ([SMUReadStdString(df + 8) isEqualToString:name]) { int32_t cc = 0; SMURead(o + 0x14, &cc, 4); *(int32_t *)(o + 0x14) = cc + (int32_t)amount; SMULog(@"      карты нового костюма: %d -> %d", cc, (int)(cc + amount)); break; } } }
-    SMUAddTeamPower(isUC, newMult);
+    SMUAddTeamPower(SMURarityIndex(name), newMult);
     return nil;
 }
 // ---- Регистрация нового костюма через JSON-профиль (без вызова нативного загрузчика, который роняет игру) ----
@@ -1051,13 +1058,20 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             // Пул «Standard Rookie» по экрану игры: четыре обычных по 100 карт и два необычных по 45 карт.
             // id необычных («Человек-Паук» и «Бен Рейли») неизвестны — добавь в smu_mock.json: "portal_pool": [{"item":"Costume_..._U","amount":45}].
             // Пул из GameData.json (Portal_Standard_00, RewardObject): "id:карты" и вес выпадения (сумма 100).
-            NSArray *pool = @[
-                @{@"item": @"Costume_SecretWar_C", @"amount": @100, @"w": @15}, @{@"item": @"Costume_FutureFoundation_C", @"amount": @100, @"w": @15},
-                @{@"item": @"Costume_HouseOfM_C", @"amount": @100, @"w": @15}, @{@"item": @"Costume_MangaVerse_C", @"amount": @100, @"w": @15},
-                @{@"item": @"Costume_Amazing_UC", @"amount": @45, @"w": @20}, @{@"item": @"Costume_BenReily_UC", @"amount": @45, @"w": @20}];
-            int total = 0; for (NSDictionary *e in pool) total += [e[@"w"] intValue];
-            int roll = (int)arc4random_uniform((uint32_t)total); NSDictionary *pick = pool.lastObject;
-            for (NSDictionary *e in pool) { roll -= [e[@"w"] intValue]; if (roll < 0) { pick = e; break; } }
+            // Пул берём из GameData.json по portal_name (Standard и Premium, все уровни); неизвестный портал — Standard_00.
+            static NSDictionary *allPools = nil;
+            if (!allPools) allPools = [NSJSONSerialization JSONObjectWithData:[kSMUPortalPoolsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            NSString *pn = [preq[@"portal_name"] isKindOfClass:[NSString class]] ? preq[@"portal_name"] : @"Portal_Standard_00";
+            NSArray *raw = allPools[pn];
+            if (![raw isKindOfClass:[NSArray class]] || !raw.count) { SMULog(@"   -> портал %@: пула нет в GameData, беру Portal_Standard_00", pn); raw = allPools[@"Portal_Standard_00"]; }
+            NSMutableArray *pool = [NSMutableArray array];
+            for (NSArray *e in raw) {
+                NSArray *ia = [e[0] componentsSeparatedByString:@":"];
+                if (ia.count == 2) [pool addObject:@{@"item": ia[0], @"amount": @([ia[1] integerValue]), @"w": e[1]}];
+            }
+            double total = 0; for (NSDictionary *e in pool) total += [e[@"w"] doubleValue];
+            double roll = total * ((double)arc4random() / 4294967296.0); NSDictionary *pick = pool.lastObject;
+            for (NSDictionary *e in pool) { roll -= [e[@"w"] doubleValue]; if (roll < 0) { pick = e; break; } }
             NSString *item = pick[@"item"]; NSNumber *amt = [pick[@"amount"] isKindOfClass:[NSNumber class]] ? pick[@"amount"] : @100;
             NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithDictionary:@{
                 @"success": @1,
