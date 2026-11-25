@@ -650,7 +650,9 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
     SMULogFlush();
     if (!allowAdd) return @"NEW";
     if (!all.length) return @"список костюмов пуст — не рискую";
-    if (![SMUConfig()[@"portal_add_new"] boolValue]) return @"костюма нет в инвентаре; добавление новых отключено (в smu_mock.json загрузчик игры пока роняет её — включается \"portal_add_new\": true)";
+    { NSString *dd = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+      BOOL fileOn = [[NSFileManager defaultManager] fileExistsAtPath:[dd stringByAppendingPathComponent:@"smu_enable_add_new.txt"]];
+      if (!fileOn && ![SMUConfig()[@"portal_add_new"] boolValue]) return @"костюма нет в инвентаре; добавление новых отключено (загрузчик игры пока роняет её; включается пустым файлом Documents/smu_enable_add_new.txt или \"portal_add_new\": true)"; }
     { int ex = SMUCostumeDefExists(name, slide);
       SMULog(@"      определение костюма %@ в базе игры: %@", name, ex == 1 ? @"есть" : (ex == 0 ? @"НЕТ" : @"не проверено")); SMULogFlush();
       if (ex == 0) return @"в базе игры нет определения этого костюма (иначе игра вылетит) — нужно настоящее имя из данных игры"; }
@@ -724,7 +726,8 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
     if (r && ![r isEqualToString:@"NEW"]) { SMULog(@"   -> портал: память игры недоступна (%@) — костюм записываю в профиль", r); SMUPortalRegisterCostume(name, amount, NO, NULL); return r; }
     if (![r isEqualToString:@"NEW"]) return r;
     SMUPortalRegisterCostume(name, amount, NO, NULL); // безопасная регистрация через JSON-профиль
-    if (![SMUConfig()[@"portal_add_new"] boolValue]) return nil; // нативный загрузчик выключен (роняет игру)
+    { NSString *dd = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+      if (![[NSFileManager defaultManager] fileExistsAtPath:[dd stringByAppendingPathComponent:@"smu_enable_add_new.txt"]] && ![SMUConfig()[@"portal_add_new"] boolValue]) return nil; } // нативный загрузчик выключен (роняет игру)
     SMULog(@"   -> портал: костюма %@ нет, добавлю через 3 сек", name); SMULogFlush();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         NSString *e = SMUGrantCostumeNow(name, amount, YES);
