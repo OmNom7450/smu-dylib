@@ -354,9 +354,26 @@ static uintptr_t SMUFindProfileHeuristic(int *count) {
         }
         addr += size;
     }
-    if (count) *count = (int)hits.count;
-    for (NSNumber *h in hits) SMULog(@"      кандидат профиля: coins@0x%llx", h.unsignedLongLongValue);
-    return hits.count >= 1 ? (uintptr_t)[hits[0] unsignedLongLongValue] : 0;
+    // Отбор: в рабочей памяти много «похожих» структур (в том числе нулевых), поэтому первый попавшийся адрес брать нельзя.
+    // Баланс должен быть > 0, Cash/Keys — как в последней копии Backup.php (она хранится и на диске), а баланс — ближе всего к
+    // последнему известному. Без копии берём адрес, только если кандидат один.
+    NSDictionary *rp = [gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    NSMutableArray *good = [NSMutableArray array];
+    for (NSNumber *h in hits) {
+        int32_t w[3] = {0};
+        if (!SMURead((uintptr_t)(h.unsignedLongLongValue - 8), w, 12)) continue;
+        if (w[2] <= 0) continue;
+        if (rp && (w[0] != (int32_t)[rp[@"Cash"] integerValue] || w[1] != (int32_t)[rp[@"Keys"] integerValue])) continue;
+        [good addObject:h];
+    }
+    SMULog(@"      кандидатов профиля: всего %lu, после отбора %lu", (unsigned long)hits.count, (unsigned long)good.count);
+    if (count) *count = (int)good.count;
+    if (!good.count) return 0;
+    if (!rp) return good.count == 1 ? (uintptr_t)[good[0] unsignedLongLongValue] : 0;
+    int32_t ref = (int32_t)[rp[@"Coins"] integerValue]; uintptr_t best = 0; long bd = LONG_MAX;
+    for (NSNumber *h in good) { int32_t c = 0; SMURead((uintptr_t)h.unsignedLongLongValue, &c, 4); long d = labs((long)c - ref); if (d < bd) { bd = d; best = (uintptr_t)h.unsignedLongLongValue; } }
+    if (bd > MAX(5000, ref / 2)) { SMULog(@"      лучший кандидат слишком далёк от Backup (разница %ld) — не использую", bd); return 0; }
+    return best;
 }
 static int gPowerSlot = -1; // слот Common среди 7 float силы; запоминаем между запусками
 static void SMUSavePowerSlot(int slot) {
@@ -482,6 +499,7 @@ static void SMUAddTeamPower(BOOL uncommon, float delta) {
         int nh = 0; uintptr_t a = SMUFindCoinsByProfileLayout((int32_t)[bp[@"Cash"] integerValue], (int32_t)[bp[@"Coins"] integerValue], (int32_t)[bp[@"Keys"] integerValue], &nh);
         if (a) { gCoinAddr = a; gCoinExpected = (int32_t)[bp[@"Coins"] integerValue]; }
     }
+    SMULoadBackupIfNeeded();
     if (!gCoinAddr) { int nh = 0; uintptr_t a = SMUFindProfileHeuristic(&nh); if (a) gCoinAddr = a; }
     if (!gCoinAddr) { SMULog(@"   -> сила: профиль в памяти не найден — не меняю"); return; }
     uintptr_t base = gCoinAddr - 0x100; float fl[7] = {0};
@@ -555,6 +573,7 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
         if (!SMURankRuleFor(name, rk)) {
             // Максимальный ранг: лишние карты превращаются в пузырьки (VialExtraDuplicate за карту).
             int32_t extra = (int32_t)(amount * [SMURanksTable(SMURarityIndex(name))[@"VialExtraDuplicate"] integerValue]);
+            SMULoadBackupIfNeeded();
             if (!gCoinAddr) { int nh = 0; uintptr_t a = SMUFindProfileHeuristic(&nh); if (a) gCoinAddr = a; }
             int32_t lc = 0;
             if (gCoinAddr && SMURead(gCoinAddr, &lc, 4) && lc >= 0 && lc < 100000000) { *(int32_t *)gCoinAddr = lc + extra; SMULog(@"   -> портал: %@ на максимальном ранге, %ld карт -> %d пузырьков (%d -> %d)", name, (long)amount, extra, lc, lc + extra); }
