@@ -443,7 +443,9 @@ static int SMULoadPowerSlot(void) {
 }
 static NSString *SMUReadStdString(uintptr_t sp);
 // Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
+static NSInteger gRUCoins = -1; static double gRUPower = -1; // итог последнего RankUp для ответа сервера
 static NSString *SMUApplyRankUpInGame(BOOL *refused) {
+    gRUCoins = -1; gRUPower = -1;
     SMULoadBackupIfNeeded();
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     uintptr_t menu = 0, holder = 0, obj = 0;
@@ -500,7 +502,7 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
             if (refused) *refused = YES;
             return [NSString stringWithFormat:@"не хватает пузырьков: %ld/%d (по Backup.php)", (long)coins, needM];
         }
-        prof[@"Coins"] = @(coins - needM);
+        prof[@"Coins"] = @(coins - needM); gRUCoins = coins - needM;
     } else if (!haveLive) {
         SMULog(@"   -> пузырьки не проверены: адрес баланса не найден и Backup.php не приходил");
     }
@@ -509,7 +511,7 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     *(int32_t *)(obj + 0x14) = ncards;
     *(int32_t *)(obj + 0x18) = nrank;
     *(float *)(obj + 0x28) = nmult;
-    if (haveLive) { *(int32_t *)gCoinAddr = liveCoins - needM; gCoinExpected = liveCoins - needM;
+    if (haveLive) { gRUCoins = liveCoins - needM; *(int32_t *)gCoinAddr = liveCoins - needM; gCoinExpected = liveCoins - needM;
         { NSString *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
           [[NSString stringWithFormat:@"%d", liveCoins - needM] writeToFile:[d stringByAppendingPathComponent:@"smu_coins.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil]; } SMULog(@"   -> пузырьки: %d -> %d", liveCoins, liveCoins - needM); }
     // Командная сила = сумма 7 float по рарностям в объекте профиля: base+0xd8 .. base+0xf4 (геттер 0x100386de0 «inventory_power_sum»),
@@ -536,6 +538,14 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     if (ridx > 0) padr = (gCoinAddr && SMULoadPowerSlot() == 0) ? gCoinAddr - 0x100 + 0xd8 + 4 * (uintptr_t)ridx : 0;
     if (padr && SMURead(padr, &pw, 4)) { *(float *)padr = pw + dpw; SMULog(@"   -> командная сила (редкость %ld): %.1f -> %.1f", (long)ridx, pw, pw + dpw); }
     else if (ridx > 0) SMULog(@"   -> командная сила: слот редкости %ld не подтверждён — не меняю", (long)ridx);
+    { // общая командная сила для ответа сервера
+      NSMutableDictionary *bp0 = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+      float fl[7] = {0}; double tot = -1;
+      if (gCoinAddr && SMURead(gCoinAddr - 0x100 + 0xd8, fl, 28)) { tot = 0; for (int i = 0; i < 7; i++) tot += fl[i]; }
+      else if (bp0) { NSMutableDictionary *ip = [bp0[@"_inventoryPower"] isKindOfClass:[NSMutableDictionary class]] ? bp0[@"_inventoryPower"] : nil;
+        if (ip) { NSString *k = ridx == 0 ? @"Common" : ridx == 1 ? @"Uncommon" : [NSString stringWithFormat:@"Rare%ld", (long)ridx - 1];
+          ip[k] = @([ip[k] doubleValue] + dpw); tot = 0; for (id kk in ip) tot += [ip[kk] doubleValue]; SMUSaveBackup(); SMULog(@"   -> сила по Backup: %@ += %.1f, всего %.1f", k, dpw, tot); } }
+      gRUPower = tot; }
     // Держим сохранённую копию в актуальном состоянии: следующий запуск без Backup.php всё равно найдёт профиль.
     { NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
       int32_t lc = 0; if (bp && gCoinAddr && SMURead(gCoinAddr, &lc, 4)) bp[@"Coins"] = @(lc);
@@ -1062,6 +1072,9 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 // целое число (булево true не засчитывается), поэтому отдаём 1, а не true. Подъём ранга и списание
                 // игра затем делает у себя локально (колбэк RankUp 0x100562fd0).
                 NSMutableDictionary *o4 = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @1}];
+                if (gRUCoins >= 0) o4[@"inventory"] = @{@"coins": @(gRUCoins)};
+                if (gRUPower >= 0) o4[@"team_power"] = @(gRUPower);
+                SMULog(@"   -> RankUp ответ: inventory.coins=%ld team_power=%.1f", (long)gRUCoins, gRUPower);
                 if (preq[@"srequestID"]) o4[@"srequestID"] = @[preq[@"srequestID"]];
                 return SMUPortalResponseRaw(o4);
             }
@@ -1076,7 +1089,15 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 if (preq[@"srequestID"]) e[@"srequestID"] = preq[@"srequestID"];
                 return SMUPortalResponseRaw(e);
             }
-            return SMUPortalReply(preq, doc, nil);  // по умолчанию — «старый» безопасный формат
+            NSMutableDictionary *rx = [NSMutableDictionary dictionary];
+            if (gRUCoins >= 0) {
+                // пузырьки лежат в inventory (не _inventory) -> coins; командная сила — team_power
+                NSMutableDictionary *iv = [doc[@"inventory"] isKindOfClass:[NSDictionary class]] ? [doc[@"inventory"] mutableCopy] : [NSMutableDictionary dictionary];
+                iv[@"coins"] = @(gRUCoins); rx[@"inventory"] = iv;
+            }
+            if (gRUPower >= 0) rx[@"team_power"] = @(gRUPower);
+            SMULog(@"   -> RankUp ответ: inventory.coins=%ld team_power=%.1f", (long)gRUCoins, gRUPower);
+            return SMUPortalReply(preq, doc, rx);  // по умолчанию — «старый» безопасный формат
         }
         NSString *pf = nil;
         if ([lp hasSuffix:@"/portaldata/getgamedata.php"])          pf = @"special_missions.json";
