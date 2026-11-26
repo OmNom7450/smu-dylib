@@ -590,6 +590,26 @@ static NSString *SMUChargePortal(NSString *portal) {
     return nil;
 }
 
+// Начисление валюты в память игры (и в копию Backup.php): cash — ISO-8, иначе пузырьки.
+static NSString *SMUAddCurrency(BOOL cash, int32_t amount) {
+    SMULoadBackupIfNeeded();
+    NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    if (!gCoinAddr && bp) {
+        int nh = 0; uintptr_t a = SMUFindCoinsByProfileLayout((int32_t)[bp[@"Cash"] integerValue], (int32_t)[bp[@"Coins"] integerValue], (int32_t)[bp[@"Keys"] integerValue], &nh);
+        if (a) { gCoinAddr = a; gCoinExpected = (int32_t)[bp[@"Coins"] integerValue]; }
+    }
+    if (!gCoinAddr) { int nh = 0; uintptr_t a = SMUFindProfileHeuristic(&nh); if (a) gCoinAddr = a; }
+    int32_t coins = 0, ca = 0;
+    if (gCoinAddr && SMURead(gCoinAddr, &coins, 4) && SMURead(gCoinAddr - 4, &ca, 4) && coins >= 0 && coins < 100000000 && ca >= 0 && ca < 1000000) {
+        int32_t have = cash ? ca : coins;
+        *(int32_t *)(cash ? gCoinAddr - 4 : gCoinAddr) = have + amount;
+        if (bp) { bp[cash ? @"Cash" : @"Coins"] = @(have + amount); SMUSaveBackup(); }
+        SMULog(@"   -> начислено %d %@ (%d -> %d, память игры)", amount, cash ? @"ISO-8" : @"пузырьков", have, have + amount);
+        return nil;
+    }
+    return @"баланс в памяти игры не найден";
+}
+
 // ---- Выдача награды портала прямо в памяти игры ----
 // Менеджер инвентаря: функция 0x1003d7444. Вектор костюмов — mgr+0x38 (элементы по 16 байт: shared_ptr {obj, ctrl}).
 // Имя костюма: obj+0 -> def, std::string по def+8 (геттер 0x100228d18). Поля костюма: +0x14 карты, +0x18 ранг, +0x28 множитель.
@@ -1199,6 +1219,16 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
               id ri = SMUConfig()[@"portal_return_inventory"];
               if (cl && !([ri isKindOfClass:[NSNumber class]] && ![ri boolValue])) { rv[@"inventory"] = @{@"Costumes": @{item: cl}}; SMULog(@"   -> в ответе портала inventory.Costumes: %@", cl); } }
             SMULog(@"   -> portal OpenPortal %@ content_id=%@ -> награда %@ x%@ ", preq[@"portal_name"], preq[@"content_id"], item, amt);
+            return SMUPortalResponseRaw(rv);
+        }
+        if ([lp hasSuffix:@"/validation/claimdailychallengereward.php"]) {
+            // Награды заданий: Bronze — 200 пузырьков, Silver — 1000 пузырьков, Gold — 3 ISO-8 (как в OlsManager.DailyChallenge.Reward).
+            NSString *tp = [preq[@"type"] isKindOfClass:[NSString class]] ? preq[@"type"] : @"";
+            BOOL cash = [tp isEqualToString:@"Gold"]; int32_t amt = cash ? 3 : [tp isEqualToString:@"Silver"] ? 1000 : [tp isEqualToString:@"Bronze"] ? 200 : 0;
+            NSString *er = amt ? SMUAddCurrency(cash, amt) : @"неизвестный тип награды";
+            SMULog(@"   -> portal ClaimDailyChallengeReward type=%@ challenge=%@ -> %@", tp, preq[@"challenge"], er ?: @"выдано");
+            NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
+            if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(rv);
         }
         if ([lp containsString:@"/validation/"]) {
