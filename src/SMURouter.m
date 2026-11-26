@@ -638,9 +638,11 @@ static BOOL SMUResetDailyChallenges(void) {
     if (dump) SMULogFlush();
     if (!ok) return NO;
     // Value хранится в дневной статистике по типу задания: обнуляем родным сеттером игры 0x1007aa328(задание, float); статус пишем как 0x1007a9c30 (+0x48).
+    uintptr_t o0 = objs[0], o1 = objs[1], o2 = objs[2];
     void (^doReset)(void) = ^{
         void (*setValue)(uintptr_t, float) = (void (*)(uintptr_t, float))(0x1007aa328 + slide);
-        for (int i = 0; i < 3; i++) { *(int32_t *)(objs[i] + 0x48) = 1; setValue(objs[i], 0.0f); }
+        uintptr_t os[3] = {o0, o1, o2};
+        for (int i = 0; i < 3; i++) { *(int32_t *)(os[i] + 0x48) = 1; setValue(os[i], 0.0f); }
     };
     if ([NSThread isMainThread]) doReset(); else dispatch_sync(dispatch_get_main_queue(), doReset);
     SMULog(@"   -> задания сброшены: статусы %d/%d/%d -> 1, Value -> 0.0 (цели %d/%d/%d)", st[0], st[1], st[2], tg[0], tg[1], tg[2]);
@@ -1322,7 +1324,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSArray *rows = mr[[NSString stringWithFormat:@"%@", preq[@"issue"]]];
             int32_t amt = 0;
             if ([rows isKindOfClass:[NSArray class]] && [preq[@"objIndex"] isKindOfClass:[NSArray class]])
-                for (id oi in preq[@"objIndex"]) { NSInteger k = [oi integerValue] - 1; if (k >= 0 && k < (NSInteger)rows.count) amt += (int32_t)[rows[k][0] integerValue]; }
+                for (id oi in preq[@"objIndex"]) { NSInteger k = [oi integerValue] - 1; if (k >= 0 && k < (NSInteger)rows.count) { NSArray *rw = rows[k]; if ([rw isKindOfClass:[NSArray class]] && rw.count) amt += (int32_t)[rw[0] integerValue]; } }
             int32_t cashBefore = -1; { int32_t cb = 0; if (amt > 0 && gCoinAddr && SMURead(gCoinAddr - 4, &cb, 4)) cashBefore = cb; }
             NSString *er = amt > 0 ? SMUAddCurrency(YES, amt) : @"в целях нет ISO-8";
             if (!er && amt > 0) {
