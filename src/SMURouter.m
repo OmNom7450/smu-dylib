@@ -403,23 +403,31 @@ static uintptr_t SMUFindProfileHeuristic(int *count) {
         }
         addr += size;
     }
-    // Отбор: в рабочей памяти много «похожих» структур (в том числе нулевых), поэтому первый попавшийся адрес брать нельзя.
-    // Баланс должен быть > 0, Cash/Keys — как в последней копии Backup.php (она хранится и на диске), а баланс — ближе всего к
-    // последнему известному. Без копии берём адрес, только если кандидат один.
+    // Отбор. В рабочей памяти много «похожих» структур, поэтому первый попавшийся адрес брать нельзя. Признаки настоящего профиля:
+    // Coins > 0; в начале объекта (адрес баланса - 0x100) указатель на таблицу виртуальных методов внутри образа игры; Cash/Keys
+    // как в последней копии Backup.php; баланс близок к известному. Каждый кандидат пишется в лог — по нему видно, что нашлось.
     NSDictionary *rp = [gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Profile"] : nil;
-    NSMutableArray *good = [NSMutableArray array];
+    intptr_t sl = _dyld_get_image_vmaddr_slide(0);
+    uintptr_t lo = (uintptr_t)(0x100000000LL + sl), hi = (uintptr_t)(0x102000000LL + sl);
+    int32_t ref = rp ? (int32_t)[rp[@"Coins"] integerValue] : -1;
+    NSMutableArray *vt = [NSMutableArray array], *plain = [NSMutableArray array];
+    int shown = 0;
     for (NSNumber *h in hits) {
-        int32_t w[3] = {0};
-        if (!SMURead((uintptr_t)(h.unsignedLongLongValue - 4), w, 12)) continue; // w[0]=Cash, w[1]=Coins, w[2]=Keys
+        uintptr_t ca = (uintptr_t)h.unsignedLongLongValue; int32_t w[3] = {0}; uintptr_t v0 = 0;
+        if (!SMURead(ca - 4, w, 12)) continue; // w[0]=Cash, w[1]=Coins, w[2]=Keys
+        SMURead(ca - 0x100, &v0, 8);
+        BOOL hasVt = v0 >= lo && v0 < hi, bkOK = !rp || (w[0] == (int32_t)[rp[@"Cash"] integerValue] && w[2] == (int32_t)[rp[@"Keys"] integerValue]);
+        if (shown++ < 15) SMULog(@"      кандидат 0x%lx: cash=%d coins=%d keys=%d vtable=%@ backup=%@", (unsigned long)ca, w[0], w[1], w[2], hasVt ? @"да" : @"нет", bkOK ? @"совпадает" : @"нет");
         if (w[1] <= 0) continue;
-        if (rp && (w[0] != (int32_t)[rp[@"Cash"] integerValue] || w[2] != (int32_t)[rp[@"Keys"] integerValue])) continue;
-        [good addObject:h];
+        if (hasVt) [vt addObject:h]; else if (bkOK) [plain addObject:h];
     }
-    SMULog(@"      кандидатов профиля: всего %lu, после отбора %lu", (unsigned long)hits.count, (unsigned long)good.count);
+    NSArray *good = vt.count ? vt : plain;
+    SMULog(@"      кандидатов профиля: всего %lu, с vtable %lu, по Backup %lu", (unsigned long)hits.count, (unsigned long)vt.count, (unsigned long)plain.count);
     if (count) *count = (int)good.count;
     if (!good.count) return 0;
-    if (!rp) return good.count == 1 ? (uintptr_t)[good[0] unsignedLongLongValue] : 0;
-    int32_t ref = (int32_t)[rp[@"Coins"] integerValue]; uintptr_t best = 0; long bd = LONG_MAX;
+    if (good.count == 1) return (uintptr_t)[good[0] unsignedLongLongValue];
+    if (ref < 0) return 0;
+    uintptr_t best = 0; long bd = LONG_MAX;
     for (NSNumber *h in good) { int32_t c = 0; SMURead((uintptr_t)h.unsignedLongLongValue, &c, 4); long d = labs((long)c - ref); if (d < bd) { bd = d; best = (uintptr_t)h.unsignedLongLongValue; } }
     if (bd > MAX(5000, ref / 2)) { SMULog(@"      лучший кандидат слишком далёк от Backup (разница %ld) — не использую", bd); return 0; }
     return best;
