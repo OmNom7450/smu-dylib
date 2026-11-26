@@ -619,13 +619,24 @@ static BOOL SMUResetDailyChallenges(void) {
     SMUBig (*getSp)(void) = (SMUBig (*)(void))(0x10017d4b0 + slide);
     SMUBig sp = getSp();
     uintptr_t root = (uintptr_t)sp.a, arr = 0;
-    if (!root || !SMURead(root + 0x18, &arr, 8) || !arr) return NO;
-    uintptr_t objs[3]; int32_t st[3], ty[3], tg[3];
+    static int dumped = 0; BOOL dump = dumped < 3;
+    if (dump) { dumped++; SMULog(@"      задания: root=0x%lx", (unsigned long)root); }
+    if (!root || !SMURead(root + 0x18, &arr, 8) || !arr) { if (dump) SMULog(@"      задания: [root+0x18] не читается"); return NO; }
+    if (dump) SMULog(@"      задания: массив=0x%lx", (unsigned long)arr);
+    uintptr_t objs[3]; int32_t st[3], ty[3], tg[3]; BOOL ok = YES;
     for (int i = 0; i < 3; i++) {
-        if (!SMURead(arr + 16 * i, &objs[i], 8) || !objs[i]) return NO;
-        if (!SMURead(objs[i] + 0x48, &st[i], 4) || !SMURead(objs[i] + 0x18, &ty[i], 4) || !SMURead(objs[i] + 0x44, &tg[i], 4)) return NO;
-        if (st[i] < 0 || st[i] > 3 || ty[i] < 0 || ty[i] > 0x1a || tg[i] <= 0 || tg[i] > 10000000) return NO;
+        objs[i] = 0; st[i] = ty[i] = tg[i] = -9;
+        if (!SMURead(arr + 16 * i, &objs[i], 8) || !objs[i]) { if (dump) SMULog(@"      задания: элемент %d пуст/не читается", i); ok = NO; continue; }
+        SMURead(objs[i] + 0x48, &st[i], 4); SMURead(objs[i] + 0x18, &ty[i], 4); SMURead(objs[i] + 0x44, &tg[i], 4);
+        if (dump) {
+            uint32_t w[20] = {0}; SMURead(objs[i], w, 80);
+            SMULog(@"      задания: [%d] obj=0x%lx статус=%d тип=%d цель=%d | слова: %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x", i, (unsigned long)objs[i], st[i], ty[i], tg[i],
+                   w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15], w[16], w[17], w[18], w[19]);
+        }
+        if (st[i] < 0 || st[i] > 3 || ty[i] < 0 || ty[i] > 0x1a || tg[i] <= 0 || tg[i] > 10000000) ok = NO;
     }
+    if (dump) SMULogFlush();
+    if (!ok) return NO;
     for (int i = 0; i < 3; i++) *(int32_t *)(objs[i] + 0x48) = 0;
     SMULog(@"   -> задания сброшены: статусы %d/%d/%d -> 0 (цели %d/%d/%d)", st[0], st[1], st[2], tg[0], tg[1], tg[2]);
     return YES;
