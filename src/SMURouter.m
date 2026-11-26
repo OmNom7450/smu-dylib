@@ -1225,12 +1225,14 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             // Награды заданий: Bronze — 200 пузырьков, Silver — 1000 пузырьков, Gold — 3 ISO-8 (как в OlsManager.DailyChallenge.Reward).
             NSString *tp = [preq[@"type"] isKindOfClass:[NSString class]] ? preq[@"type"] : @"";
             BOOL cash = [tp isEqualToString:@"Gold"]; int32_t amt = cash ? 3 : [tp isEqualToString:@"Silver"] ? 1000 : [tp isEqualToString:@"Bronze"] ? 200 : 0;
-            // Запись в память игры (прошлая сборка) баланс на экране не меняла: награду игра берёт из ответа ("processedRewards", как у портала).
-            id ma = SMUConfig()[@"daily_memory_add"];
-            NSString *er = (amt && [ma isKindOfClass:[NSNumber class]] && [ma boolValue]) ? SMUAddCurrency(cash, amt) : (amt ? nil : @"неизвестный тип награды");
-            SMULog(@"   -> portal ClaimDailyChallengeReward type=%@ challenge=%@ -> награда %@ x%d в ответе (%@)", tp, preq[@"challenge"], cash ? @"cash" : @"coins", amt, er ?: @"ok");
+            // Игра берёт баланс из ответа: inventory.coins / inventory.cash (абсолютные значения). Начисляем в память и отдаём итог.
+            NSString *er = amt ? SMUAddCurrency(cash, amt) : @"неизвестный тип награды";
             NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
-            if (amt) rv[@"processedRewards"] = @[@{@"item": cash ? @"cash" : @"coins", @"Amount": @(amt), @"quantity": @(amt)}];
+            int32_t lc = 0, lca = 0; NSMutableDictionary *iv = [NSMutableDictionary dictionary];
+            if (!er && gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) { iv[@"coins"] = @(lc); iv[@"cash"] = @(lca); }
+            else if (amt) { NSDictionary *bp = gSMUBackup[@"Profile"]; if ([bp isKindOfClass:[NSDictionary class]]) { iv[@"coins"] = @([bp[@"Coins"] integerValue] + (cash ? 0 : amt)); iv[@"cash"] = @([bp[@"Cash"] integerValue] + (cash ? amt : 0)); } }
+            if (iv.count) rv[@"inventory"] = iv;
+            SMULog(@"   -> portal ClaimDailyChallengeReward type=%@ challenge=%@ -> %@; inventory=%@", tp, preq[@"challenge"], er ?: @"выдано", iv);
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(rv);
         }
