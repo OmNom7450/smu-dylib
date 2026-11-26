@@ -1277,6 +1277,29 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(rv);
         }
+        if ([lp hasSuffix:@"/validation/yellowenemy.php"]) {
+            // Золотой враг: GameData.Gameplay.YellowEnemiesCashAward = 1 ISO-8 за убийство (дневной лимит YellowEnemiesDailyMax = 1 не применяем).
+            // Ключ "yellow_enemy_cash" в smu_mock.json меняет сумму (0 — отключить).
+            id yc = SMUConfig()[@"yellow_enemy_cash"];
+            int32_t amt = [yc isKindOfClass:[NSNumber class]] ? [yc intValue] : 1;
+            int32_t cashBefore = -1; { int32_t cb = 0; if (amt > 0 && gCoinAddr && SMURead(gCoinAddr - 4, &cb, 4)) cashBefore = cb; }
+            NSString *er = amt > 0 ? SMUAddCurrency(YES, amt) : @"отключено";
+            if (!er && cashBefore >= 0) {
+                uintptr_t ca = gCoinAddr - 4; int32_t was = cashBefore, want = cashBefore + amt;
+                for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        int32_t cur = 0;
+                        if (SMURead(ca, &cur, 4) && cur == was) { *(int32_t *)ca = want; SMULog(@"   -> ISO-8 откатился к %d — выставляю %d снова", cur, want); }
+                    });
+                }
+            }
+            NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
+            int32_t lc = 0, lca = 0;
+            if (!er && gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) rv[@"inventory"] = @{@"coins": @(lc), @"cash": @(lca)};
+            SMULog(@"   -> portal YellowEnemy -> +%d ISO-8 (%@) inventory=%@", amt, er ?: @"выдано", rv[@"inventory"]);
+            if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
+            return SMUPortalResponseRaw(rv);
+        }
         if ([lp containsString:@"/validation/"]) {
             // Остальные методы Validation (завершение уровня и т.п.) — тем же подтверждением {"success":1,"srequestID":[id]}.
             SMULog(@"   -> portal validation %@ -> success:1 (params: %@)", lp.lastPathComponent, preq);
