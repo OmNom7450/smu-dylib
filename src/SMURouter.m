@@ -944,7 +944,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                              query:(NSString *)query
                               body:(NSData *)body {
     SMUReportPreviousCrash();
-    SMUDailyResetTick();
+    // SMUDailyResetTick(); // сброс заданий отключён: смещения полей заданий не подтверждены
     NSString *lastRaw = path.lastPathComponent ?: @"";
     NSString *last = lastRaw.lowercaseString;
     NSString *bodyStr = @"";
@@ -1283,6 +1283,21 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(rv);
+        }
+        if ([lp hasSuffix:@"/infinitemode/posttime_infinitemode.php"] && [preq[@"mission_type"] isEqual:@"Story"]) {
+            // Конец сюжетного уровня (из лога: mission_type=Story, issue, objIndex=[выполненные цели], vialsCollected). Награда ISO-8 — ключ
+            // "story_level_cash" в smu_mock.json (по умолчанию 1). Начисляем в память игры и отдаём итоговый баланс в inventory.coins/cash.
+            id sc = SMUConfig()[@"story_level_cash"];
+            int32_t amt = [sc isKindOfClass:[NSNumber class]] ? [sc intValue] : 1;
+            NSString *er = amt > 0 ? SMUAddCurrency(YES, amt) : @"отключено";
+            NSMutableDictionary *ex = [NSMutableDictionary dictionary]; int32_t lc = 0, lca = 0;
+            if (!er && gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) {
+                NSMutableDictionary *doc0 = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
+                NSMutableDictionary *iv = [doc0[@"inventory"] isKindOfClass:[NSDictionary class]] ? [doc0[@"inventory"] mutableCopy] : [NSMutableDictionary dictionary];
+                iv[@"coins"] = @(lc); iv[@"cash"] = @(lca); ex[@"inventory"] = iv;
+            }
+            SMULog(@"   -> portal сюжетный уровень issue=%@ objIndex=%@ vials=%@ -> +%d ISO-8 (%@) inventory=%@", preq[@"issue"], preq[@"objIndex"], preq[@"vialsCollected"], amt, er ?: @"выдано", ex[@"inventory"]);
+            return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], ex);
         }
         if ([lp containsString:@"/infinitemode/"] ||
             [lp containsString:@"/alliances/"]) {
