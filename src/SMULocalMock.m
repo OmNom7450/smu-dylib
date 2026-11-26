@@ -12,17 +12,6 @@
 // UIKit отдельно не линкуется: всё через рантайм (NSClassFromString / objc_msgSend).
 static NSString *const kSMUClearType = @"smu.clearcache";
 
-static NSString *const kSMUToggleType = @"smu.togglenew";
-static NSString *SMUToggleFlagPath(void) {
-    NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-    return dirs.count ? [dirs[0] stringByAppendingPathComponent:@"smu_enable_add_new.txt"] : nil;
-}
-static BOOL SMUToggleIsOn(void) { NSString *p = SMUToggleFlagPath(); return p && [[NSFileManager defaultManager] fileExistsAtPath:p]; }
-static void SMUToggleFlip(void) {
-    NSString *p = SMUToggleFlagPath(); if (!p) return;
-    if (SMUToggleIsOn()) [[NSFileManager defaultManager] removeItemAtPath:p error:nil];
-    else [@"1" writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
-}
 static void SMUSetupQuickAction(void);
 
 static void SMUClearCache(void) {
@@ -35,12 +24,6 @@ static void SMUClearCache(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ _exit(0); });
 }
 
-static BOOL SMUIsToggleItem(id item) {
-    if (!item) return NO;
-    NSString *t = ((id (*)(id, SEL))objc_msgSend)(item, sel_registerName("type"));
-    return [t isEqualToString:kSMUToggleType];
-}
-
 static BOOL SMUIsClearItem(id item) {
     if (!item) return NO;
     NSString *t = ((id (*)(id, SEL))objc_msgSend)(item, sel_registerName("type"));
@@ -50,7 +33,6 @@ static BOOL SMUIsClearItem(id item) {
 static IMP gOrigPerform;
 static void SMUPerformAction(id self, SEL _cmd, id app, id item, void (^done)(BOOL)) {
     if (SMUIsClearItem(item)) { SMUClearCache(); if (done) done(YES); return; }
-    if (SMUIsToggleItem(item)) { SMUToggleFlip(); SMUSetupQuickAction(); if (done) done(YES); return; }
     if (gOrigPerform) ((void (*)(id, SEL, id, id, void (^)(BOOL)))gOrigPerform)(self, _cmd, app, item, done);
     else if (done) done(NO);
 }
@@ -66,11 +48,7 @@ static void SMUSetupQuickAction(void) {
     id item = ((id (*)(id, SEL, NSString *, NSString *, id, id, id))objc_msgSend)(
         [itemC alloc], sel_registerName("initWithType:localizedTitle:localizedSubtitle:icon:userInfo:"),
         kSMUClearType, @"Clear Cache", nil, icon, nil);
-    id icon2 = ((id (*)(Class, SEL, NSInteger))objc_msgSend)(iconC, sel_registerName("iconWithType:"), SMUToggleIsOn() ? 5 /* Confirmation */ : 0 /* Compose */);
-    id item2 = ((id (*)(id, SEL, NSString *, NSString *, id, id, id))objc_msgSend)(
-        [itemC alloc], sel_registerName("initWithType:localizedTitle:localizedSubtitle:icon:userInfo:"),
-        kSMUToggleType, SMUToggleIsOn() ? @"Новые пауки: ВКЛ" : @"Новые пауки: ВЫКЛ", @"нажми, чтобы переключить", icon2, nil);
-    ((void (*)(id, SEL, NSArray *))objc_msgSend)(app, sel_registerName("setShortcutItems:"), @[item, item2]);
+    ((void (*)(id, SEL, NSArray *))objc_msgSend)(app, sel_registerName("setShortcutItems:"), @[item]);
 
     // Обработчик действия в делегате приложения (если метода нет — добавляем, если есть — оборачиваем).
     id delegate = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("delegate"));
@@ -100,7 +78,6 @@ static void SMULocalMockInit(void) {
             // Запуск прямо через «Clear Cache» (приложение было закрыто).
             id launched = n.userInfo[@"UIApplicationLaunchOptionsShortcutItemKey"];
             if (SMUIsClearItem(launched)) { SMUClearCache(); return; }
-            if (SMUIsToggleItem(launched)) SMUToggleFlip();
             SMUSetupQuickAction();
         }];
     }

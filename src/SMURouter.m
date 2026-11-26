@@ -556,6 +556,40 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     return nil;
 }
 
+// Оплата открытия портала: Portal_Standard_00 — 3000 пузырьков (Coins), Portal_Premium_00 — 25 ISO-8 (Cash).
+// Баланс ищем в памяти игры (Cash = адрес Coins - 4); если не нашли — берём из копии Backup.php. Возвращает nil при успехе или причину отказа.
+static NSString *SMUChargePortal(NSString *portal) {
+    BOOL cash = [portal isEqualToString:@"Portal_Premium_00"];
+    if (!cash && ![portal isEqualToString:@"Portal_Standard_00"]) return nil;
+    int32_t cost = cash ? 25 : 3000;
+    SMULoadBackupIfNeeded();
+    NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    if (!gCoinAddr && bp) {
+        int nh = 0; uintptr_t a = SMUFindCoinsByProfileLayout((int32_t)[bp[@"Cash"] integerValue], (int32_t)[bp[@"Coins"] integerValue], (int32_t)[bp[@"Keys"] integerValue], &nh);
+        if (a) { gCoinAddr = a; gCoinExpected = (int32_t)[bp[@"Coins"] integerValue]; }
+    }
+    if (!gCoinAddr) { int nh = 0; uintptr_t a = SMUFindProfileHeuristic(&nh); if (a) gCoinAddr = a; }
+    int32_t coins = 0, ca = 0; BOOL live = NO;
+    if (gCoinAddr && SMURead(gCoinAddr, &coins, 4) && SMURead(gCoinAddr - 4, &ca, 4) && coins >= 0 && coins < 100000000 && ca >= 0 && ca < 1000000) live = YES;
+    if (live) {
+        int32_t have = cash ? ca : coins;
+        if (have < cost) return [NSString stringWithFormat:@"не хватает %@: %d/%d", cash ? @"ISO-8" : @"пузырьков", have, cost];
+        *(int32_t *)(cash ? gCoinAddr - 4 : gCoinAddr) = have - cost;
+        if (bp) { bp[cash ? @"Cash" : @"Coins"] = @(have - cost); SMUSaveBackup(); }
+        SMULog(@"   -> портал %@: списано %d %@ (%d -> %d, память игры)", portal, cost, cash ? @"ISO-8" : @"пузырьков", have, have - cost);
+        return nil;
+    }
+    if (bp) {
+        NSInteger have = [bp[cash ? @"Cash" : @"Coins"] integerValue];
+        if (have < cost) return [NSString stringWithFormat:@"не хватает %@: %ld/%d (по Backup.php)", cash ? @"ISO-8" : @"пузырьков", (long)have, cost];
+        bp[cash ? @"Cash" : @"Coins"] = @(have - cost); SMUSaveBackup();
+        SMULog(@"   -> портал %@: баланс в памяти не найден, списано по копии Backup.php: %ld -> %ld", portal, (long)have, (long)have - cost);
+        return nil;
+    }
+    SMULog(@"   -> портал %@: баланс не найден ни в памяти, ни в Backup.php — оплата не проверена", portal);
+    return nil;
+}
+
 // ---- Выдача награды портала прямо в памяти игры ----
 // Менеджер инвентаря: функция 0x1003d7444. Вектор костюмов — mgr+0x38 (элементы по 16 байт: shared_ptr {obj, ctrl}).
 // Имя костюма: obj+0 -> def, std::string по def+8 (геттер 0x100228d18). Поля костюма: +0x14 карты, +0x18 ранг, +0x28 множитель.
@@ -668,9 +702,6 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
     SMULogFlush();
     if (!allowAdd) return @"NEW";
     if (!all.length) return @"список костюмов пуст — не рискую";
-    { NSString *dd = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-      BOOL fileOn = [[NSFileManager defaultManager] fileExistsAtPath:[dd stringByAppendingPathComponent:@"smu_enable_add_new.txt"]];
-      if (!fileOn && ![SMUConfig()[@"portal_add_new"] boolValue]) return @"костюма нет в инвентаре; добавление новых отключено (загрузчик игры пока роняет её; включается пустым файлом Documents/smu_enable_add_new.txt или \"portal_add_new\": true)"; }
     { int ex = SMUCostumeDefExists(name, slide);
       SMULog(@"      определение костюма %@ в базе игры: %@", name, ex == 1 ? @"есть" : (ex == 0 ? @"НЕТ" : @"не проверено")); SMULogFlush();
       if (ex == 0) return @"в базе игры нет определения этого костюма (иначе игра вылетит) — нужно настоящее имя из данных игры"; }
@@ -744,8 +775,6 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
     if (r && ![r isEqualToString:@"NEW"]) { SMULog(@"   -> портал: память игры недоступна (%@) — костюм записываю в профиль", r); SMUPortalRegisterCostume(name, amount, NO, NULL); return r; }
     if (![r isEqualToString:@"NEW"]) return r;
     SMUPortalRegisterCostume(name, amount, NO, NULL); // безопасная регистрация через JSON-профиль
-    { NSString *dd = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-      if (![[NSFileManager defaultManager] fileExistsAtPath:[dd stringByAppendingPathComponent:@"smu_enable_add_new.txt"]] && ![SMUConfig()[@"portal_add_new"] boolValue]) return nil; } // нативный загрузчик выключен (роняет игру)
     SMULog(@"   -> портал: костюма %@ нет, добавлю через 3 сек", name); SMULogFlush();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         NSString *e = SMUGrantCostumeNow(name, amount, YES);
@@ -1142,6 +1171,13 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             static NSDictionary *allPools = nil;
             if (!allPools) allPools = [NSJSONSerialization JSONObjectWithData:[kSMUPortalPoolsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
             NSString *pn = [preq[@"portal_name"] isKindOfClass:[NSString class]] ? preq[@"portal_name"] : @"Portal_Standard_00";
+            { NSString *pe = SMUChargePortal(pn);
+              if (pe) {
+                  SMULog(@"   -> portal OpenPortal %@ ОТКАЗ: %@", pn, pe);
+                  NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}];
+                  if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]];
+                  return SMUPortalResponseRaw(e);
+              } }
             NSArray *raw = allPools[pn];
             if (![raw isKindOfClass:[NSArray class]] || !raw.count) { SMULog(@"   -> портал %@: пула нет в GameData, беру Portal_Standard_00", pn); raw = allPools[@"Portal_Standard_00"]; }
             NSMutableArray *pool = [NSMutableArray array];
@@ -1162,7 +1198,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
               NSString *cl = [[SMUProfile shared] costumeLineForId:item];
               id ri = SMUConfig()[@"portal_return_inventory"];
               if (cl && !([ri isKindOfClass:[NSNumber class]] && ![ri boolValue])) { rv[@"inventory"] = @{@"Costumes": @{item: cl}}; SMULog(@"   -> в ответе портала inventory.Costumes: %@", cl); } }
-            SMULog(@"   -> portal OpenPortal %@ content_id=%@ -> награда %@ x%@ (пузырьки не списываются)", preq[@"portal_name"], preq[@"content_id"], item, amt);
+            SMULog(@"   -> portal OpenPortal %@ content_id=%@ -> награда %@ x%@ ", preq[@"portal_name"], preq[@"content_id"], item, amt);
             return SMUPortalResponseRaw(rv);
         }
         if ([lp containsString:@"/validation/"]) {
