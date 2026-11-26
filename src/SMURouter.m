@@ -379,7 +379,7 @@ static uintptr_t SMUFindCoinsByProfileLayout(int32_t cash, int32_t coins, int32_
 static uintptr_t SMUFindProfileHeuristic(int *count) {
     NSMutableArray *hits = [NSMutableArray array];
     vm_address_t addr = 0;
-    while (hits.count < 50) {
+    while (hits.count < 2000) {
         vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
         if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
         if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
@@ -389,7 +389,7 @@ static uintptr_t SMUFindProfileHeuristic(int *count) {
                 if (vm_read_overwrite(mach_task_self(), addr + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
                 for (size_t i = 36; i + 24 <= got && i < chunk + 36; i += 4) {
                     const int32_t *w = (const int32_t *)(buf + i);
-                    if (!(w[3] == 0 && w[4] == 0 && w[5] == 0 && w[0] >= 0 && w[0] < 1000000 && w[1] >= 0 && w[1] < 100000000 && w[2] >= 0 && w[2] < 10000)) continue;
+                    if (!(w[1] > 0 && w[3] == 0 && w[4] == 0 && w[5] == 0 && w[0] >= 0 && w[0] < 1000000 && w[1] >= 0 && w[1] < 100000000 && w[2] >= 0 && w[2] < 10000)) continue;
                     const float *pf = (const float *)(buf + i - 36); BOOL ok = YES, pos = NO;
                     for (int k = 0; k < 7; k++) {
                         float v = pf[k];
