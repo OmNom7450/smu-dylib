@@ -1295,7 +1295,19 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             int32_t amt = 0;
             if ([rows isKindOfClass:[NSArray class]] && [preq[@"objIndex"] isKindOfClass:[NSArray class]])
                 for (id oi in preq[@"objIndex"]) { NSInteger k = [oi integerValue] - 1; if (k >= 0 && k < (NSInteger)rows.count) amt += (int32_t)[rows[k][0] integerValue]; }
+            int32_t cashBefore = -1; { int32_t cb = 0; if (amt > 0 && gCoinAddr && SMURead(gCoinAddr - 4, &cb, 4)) cashBefore = cb; }
             NSString *er = amt > 0 ? SMUAddCurrency(YES, amt) : @"в целях нет ISO-8";
+            if (!er && amt > 0) {
+                // В прошлом логе игра сама перезаписала ISO-8 старым значением (в Backup через 2 с снова 12) — после конца уровня она
+                // восстанавливает баланс из своей копии. Поэтому через 2, 5 и 9 секунд проверяем и, если значение откатилось, ставим заново.
+                uintptr_t ca = gCoinAddr - 4; int32_t was = cashBefore, want = cashBefore + amt;
+                for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        int32_t cur = 0;
+                        if (was >= 0 && SMURead(ca, &cur, 4) && cur == was) { *(int32_t *)ca = want; SMULog(@"   -> ISO-8 откатился к %d — выставляю %d снова", cur, want); }
+                    });
+                }
+            }
             NSMutableDictionary *ex = [NSMutableDictionary dictionary]; int32_t lc = 0, lca = 0;
             if (!er && gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) {
                 NSMutableDictionary *doc0 = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
