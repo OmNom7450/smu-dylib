@@ -1287,9 +1287,15 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         if ([lp hasSuffix:@"/infinitemode/posttime_infinitemode.php"] && [preq[@"mission_type"] isEqual:@"Story"]) {
             // Конец сюжетного уровня (из лога: mission_type=Story, issue, objIndex=[выполненные цели], vialsCollected). Награда ISO-8 — ключ
             // "story_level_cash" в smu_mock.json (по умолчанию 1). Начисляем в память игры и отдаём итоговый баланс в inventory.coins/cash.
-            id sc = SMUConfig()[@"story_level_cash"];
-            int32_t amt = [sc isKindOfClass:[NSNumber class]] ? [sc intValue] : 1;
-            NSString *er = amt > 0 ? SMUAddCurrency(YES, amt) : @"отключено";
+            // issue в запросе = MissionID из GameData.Missions (21 = ISSUE_01_B_01); objIndex — выполненные цели, нумерация с 1.
+            // ISO-8 даём по целям, у которых в таблице есть cash.
+            static NSDictionary *mr = nil;
+            if (!mr) mr = [NSJSONSerialization JSONObjectWithData:[kSMUMissionRewardsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            NSArray *rows = mr[[NSString stringWithFormat:@"%@", preq[@"issue"]]];
+            int32_t amt = 0;
+            if ([rows isKindOfClass:[NSArray class]] && [preq[@"objIndex"] isKindOfClass:[NSArray class]])
+                for (id oi in preq[@"objIndex"]) { NSInteger k = [oi integerValue] - 1; if (k >= 0 && k < (NSInteger)rows.count) amt += (int32_t)[rows[k][0] integerValue]; }
+            NSString *er = amt > 0 ? SMUAddCurrency(YES, amt) : @"в целях нет ISO-8";
             NSMutableDictionary *ex = [NSMutableDictionary dictionary]; int32_t lc = 0, lca = 0;
             if (!er && gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) {
                 NSMutableDictionary *doc0 = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
