@@ -637,8 +637,13 @@ static BOOL SMUResetDailyChallenges(void) {
     }
     if (dump) SMULogFlush();
     if (!ok) return NO;
-    for (int i = 0; i < 3; i++) *(int32_t *)(objs[i] + 0x48) = 0;
-    SMULog(@"   -> задания сброшены: статусы %d/%d/%d -> 0 (цели %d/%d/%d)", st[0], st[1], st[2], tg[0], tg[1], tg[2]);
+    // Value хранится в дневной статистике по типу задания: обнуляем родным сеттером игры 0x1007aa328(задание, float); статус пишем как 0x1007a9c30 (+0x48).
+    void (^doReset)(void) = ^{
+        void (*setValue)(uintptr_t, float) = (void (*)(uintptr_t, float))(0x1007aa328 + slide);
+        for (int i = 0; i < 3; i++) { *(int32_t *)(objs[i] + 0x48) = 1; setValue(objs[i], 0.0f); }
+    };
+    if ([NSThread isMainThread]) doReset(); else dispatch_sync(dispatch_get_main_queue(), doReset);
+    SMULog(@"   -> задания сброшены: статусы %d/%d/%d -> 1, Value -> 0.0 (цели %d/%d/%d)", st[0], st[1], st[2], tg[0], tg[1], tg[2]);
     return YES;
 }
 static void SMUDailyResetTick(void) {
@@ -944,7 +949,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                              query:(NSString *)query
                               body:(NSData *)body {
     SMUReportPreviousCrash();
-    // SMUDailyResetTick(); // сброс заданий отключён: смещения полей заданий не подтверждены
+    SMUDailyResetTick();
     NSString *lastRaw = path.lastPathComponent ?: @"";
     NSString *last = lastRaw.lowercaseString;
     NSString *bodyStr = @"";
