@@ -631,14 +631,13 @@ static BOOL SMUResetDailyChallenges(void) {
     return YES;
 }
 static void SMUDailyResetTick(void) {
-    static dispatch_once_t once; static BOOL pending = NO;
+    // Сброс при смене суток по UTC (так же считает таймер «Осталось» в игре); при первом запуске новой сборки — сразу.
+    static BOOL pending = NO;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    double now = [[NSDate date] timeIntervalSince1970], last = [ud doubleForKey:@"smu_dc_reset"];
-    dispatch_once(&once, ^{ if (last <= 0) { [ud setDouble:now forKey:@"smu_dc_reset"]; [ud synchronize]; } });
-    last = [ud doubleForKey:@"smu_dc_reset"];
-    if (now - last < 86400.0 && now >= last) return;
-    if (SMUResetDailyChallenges()) { [ud setDouble:now forKey:@"smu_dc_reset"]; [ud synchronize]; pending = NO; }
-    else if (!pending) { pending = YES; SMULog(@"   -> задания: пора сбросить, но объекты заданий пока не готовы — повторю при следующем запросе"); }
+    long day = (long)floor([[NSDate date] timeIntervalSince1970] / 86400.0), last = (long)[ud integerForKey:@"smu_dc_day"];
+    if (last == day) return;
+    if (SMUResetDailyChallenges()) { [ud setInteger:day forKey:@"smu_dc_day"]; [ud synchronize]; pending = NO; SMULog(@"   -> задания: сутки %ld (были %ld)", day, last); }
+    else if (!pending) { pending = YES; SMULog(@"   -> задания: пора сбросить (сутки %ld, были %ld), но объекты заданий пока не готовы — повторю при следующем запросе", day, last); }
 }
 
 // ---- Выдача награды портала прямо в памяти игры ----
