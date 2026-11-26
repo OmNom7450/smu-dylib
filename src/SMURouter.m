@@ -610,6 +610,37 @@ static NSString *SMUAddCurrency(BOOL cash, int32_t amount) {
     return @"баланс в памяти игры не найден";
 }
 
+typedef struct { uint64_t a, b, c; } SMUBig;
+// Сброс ежедневных заданий раз в 24 часа. Из разбора: корень игры = getSp().a (0x10017d4b0); массив заданий — [root+0x18],
+// три элемента по 16 байт {объект, ctrl} (Bronze, Silver, Gold); у задания +0x18 тип, +0x44 цель, +0x48 статус (0 идёт, 2 выполнено, 3 забрано).
+// Значение (Value) игра считает по своей дневной статистике, поэтому здесь сбрасывается статус.
+static BOOL SMUResetDailyChallenges(void) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    SMUBig (*getSp)(void) = (SMUBig (*)(void))(0x10017d4b0 + slide);
+    SMUBig sp = getSp();
+    uintptr_t root = (uintptr_t)sp.a, arr = 0;
+    if (!root || !SMURead(root + 0x18, &arr, 8) || !arr) return NO;
+    uintptr_t objs[3]; int32_t st[3], ty[3], tg[3];
+    for (int i = 0; i < 3; i++) {
+        if (!SMURead(arr + 16 * i, &objs[i], 8) || !objs[i]) return NO;
+        if (!SMURead(objs[i] + 0x48, &st[i], 4) || !SMURead(objs[i] + 0x18, &ty[i], 4) || !SMURead(objs[i] + 0x44, &tg[i], 4)) return NO;
+        if (st[i] < 0 || st[i] > 3 || ty[i] < 0 || ty[i] > 0x1a || tg[i] <= 0 || tg[i] > 10000000) return NO;
+    }
+    for (int i = 0; i < 3; i++) *(int32_t *)(objs[i] + 0x48) = 0;
+    SMULog(@"   -> задания сброшены: статусы %d/%d/%d -> 0 (цели %d/%d/%d)", st[0], st[1], st[2], tg[0], tg[1], tg[2]);
+    return YES;
+}
+static void SMUDailyResetTick(void) {
+    static dispatch_once_t once; static BOOL pending = NO;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    double now = [[NSDate date] timeIntervalSince1970], last = [ud doubleForKey:@"smu_dc_reset"];
+    dispatch_once(&once, ^{ if (last <= 0) { [ud setDouble:now forKey:@"smu_dc_reset"]; [ud synchronize]; } });
+    last = [ud doubleForKey:@"smu_dc_reset"];
+    if (now - last < 86400.0 && now >= last) return;
+    if (SMUResetDailyChallenges()) { [ud setDouble:now forKey:@"smu_dc_reset"]; [ud synchronize]; pending = NO; }
+    else if (!pending) { pending = YES; SMULog(@"   -> задания: пора сбросить, но объекты заданий пока не готовы — повторю при следующем запросе"); }
+}
+
 // ---- Выдача награды портала прямо в памяти игры ----
 // Менеджер инвентаря: функция 0x1003d7444. Вектор костюмов — mgr+0x38 (элементы по 16 байт: shared_ptr {obj, ctrl}).
 // Имя костюма: obj+0 -> def, std::string по def+8 (геттер 0x100228d18). Поля костюма: +0x14 карты, +0x18 ранг, +0x28 множитель.
@@ -653,7 +684,6 @@ static NSString *SMUReadStdString(uintptr_t sp) {
 // Есть ли в базе определений игры костюм с таким именем. Из разбора краша: загрузчик создаёт объект и ищет определение по имени
 // (0x1007b0760: менеджер данных из 0x10017d4b0 -> 0x100596270, ключ — std::string); если определения нет, указатель нулевой и
 // 0x1007938ec падает на чтении def+0x1e0. Возвращает 1 — есть, 0 — нет.
-typedef struct { uint64_t a, b, c; } SMUBig;
 static int SMUCostumeDefExists(NSString *name, intptr_t slide) {
     SMUBig (*getSp)(void) = (SMUBig (*)(void))(0x10017d4b0 + slide);
     void *(*getDefMgr)(void *) = (void *(*)(void *))(0x100596270 + slide);
@@ -904,6 +934,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                              query:(NSString *)query
                               body:(NSData *)body {
     SMUReportPreviousCrash();
+    SMUDailyResetTick();
     NSString *lastRaw = path.lastPathComponent ?: @"";
     NSString *last = lastRaw.lowercaseString;
     NSString *bodyStr = @"";
