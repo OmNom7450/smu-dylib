@@ -638,7 +638,7 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
         { // хвост «,seed,20» берём из последней копии Backup.php, если она есть
             NSString *bs = [gSMUBackup[@"Inventory"][@"Costumes"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Inventory"][@"Costumes"][n] : nil;
             NSString *tail = @"";
-            if ([bs isKindOfClass:[NSString class]]) { NSArray *tp = [bs componentsSeparatedByString:@","]; if (tp.count >= 3) tail = [NSString stringWithFormat:@",%@,%@", tp[1], tp[2]]; }
+            if ([bs isKindOfClass:[NSString class]]) { NSArray *tp = [bs componentsSeparatedByString:@","]; (void)tp; /* запятая в записи ломает загрузчик: он режет строку по "," на записи */ }
             [all appendFormat:@"%@:%d:%d:%ld:%.6f%@,", n, cards, rank, (long)time(NULL), mult, tail]; }
     }
     if (found) {
@@ -675,7 +675,7 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
       SMULog(@"      определение костюма %@ в базе игры: %@", name, ex == 1 ? @"есть" : (ex == 0 ? @"НЕТ" : @"не проверено")); SMULogFlush();
       if (ex == 0) return @"в базе игры нет определения этого костюма (иначе игра вылетит) — нужно настоящее имя из данных игры"; }
     float newMult = [SMURanksTable(SMURarityIndex(name))[@"RankPower"][0] floatValue];
-    [all appendFormat:@"%@:0:1:%ld:%.6f,%u,20", name, (long)time(NULL), newMult, 1000000 + arc4random_uniform(9000000)];
+    [all appendFormat:@"%@:0:1:%ld:%.6f", name, (long)time(NULL), newMult];
     NSData *d = [all dataUsingEncoding:NSUTF8StringEncoding];
     char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
     uint64_t sw[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
