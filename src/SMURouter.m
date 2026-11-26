@@ -1284,7 +1284,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(rv);
         }
-        if ([lp hasSuffix:@"/infinitemode/posttime_infinitemode.php"] && [preq[@"mission_type"] isEqual:@"Story"]) {
+        if ([lp hasSuffix:@"/infinitemode/posttime_infinitemode.php"] && ![preq[@"mission_type"] isEqual:@"Infinite"]) {
             // Конец сюжетного уровня (из лога: mission_type=Story, issue, objIndex=[выполненные цели], vialsCollected). Награда ISO-8 — ключ
             // "story_level_cash" в smu_mock.json (по умолчанию 1). Начисляем в память игры и отдаём итоговый баланс в inventory.coins/cash.
             // issue в запросе = MissionID из GameData.Missions (21 = ISSUE_01_B_01); objIndex — выполненные цели, нумерация с 1.
