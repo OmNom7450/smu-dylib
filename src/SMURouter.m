@@ -1031,7 +1031,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                               body:(NSData *)body {
     SMUReportPreviousCrash();
     SMUDailyResetTick();
-    { static int tick = 0; if (++tick >= 12) SMUScanTierObjects(); }
+    // SMUScanTierObjects(); // подмена TierTitle отключена: игра вместо неизвестного ключа локализации показывает «error»
     NSString *lastRaw = path.lastPathComponent ?: @"";
     NSString *last = lastRaw.lowercaseString;
     NSString *bodyStr = @"";
