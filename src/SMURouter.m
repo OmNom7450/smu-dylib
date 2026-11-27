@@ -611,6 +611,26 @@ static NSString *SMUAddCurrency(BOOL cash, int32_t amount) {
 }
 
 typedef struct { uint64_t a, b, c; } SMUBig;
+// Уровни командной силы (TierTitle). Из разбора: менеджер = 0x1003d7390(); контейнер = менеджер + 0x2a8; уровни — массив по 0x50 байт
+// в [контейнер+8], имя уровня — std::string в начале элемента (его копирует 0x1001f99d4 в поле TierTitle). Пока только дамп в лог.
+static void SMUDumpTiers(void) {
+    static int dumps = 0; if (dumps >= 2) return;
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    uintptr_t (*getMgr)(void) = (uintptr_t (*)(void))(0x1003d7390 + slide);
+    uintptr_t mgr = getMgr(); if (!mgr) return;
+    uintptr_t cont = mgr + 0x2a8, b = 0, e = 0;
+    if (!SMURead(cont + 8, &b, 8) || !SMURead(cont + 16, &e, 8) || !b || e < b || (e - b) > 0x50 * 64) { if (dumps++ == 0) SMULog(@"   -> уровни силы: массив не найден (mgr=0x%lx)", (unsigned long)mgr); return; }
+    dumps++;
+    SMULog(@"   -> уровни силы: mgr=0x%lx массив=0x%lx элементов=%lu", (unsigned long)mgr, (unsigned long)b, (unsigned long)((e - b) / 0x50));
+    for (uintptr_t a = b; a < e; a += 0x50) {
+        uint8_t w[0x50] = {0}; SMURead(a, w, 0x50);
+        NSString *nm = SMUReadStdString(a);
+        NSMutableString *hx = [NSMutableString string]; for (int i = 0x18; i < 0x50; i += 4) [hx appendFormat:@"%08x ", *(uint32_t *)(w + i)];
+        SMULog(@"      уровень %lu: имя=\"%@\" поля+0x18: %@", (unsigned long)((a - b) / 0x50), nm, hx);
+    }
+    SMULogFlush();
+}
+
 // Сброс ежедневных заданий раз в 24 часа. Из разбора: корень игры = getSp().a (0x10017d4b0); массив заданий — [root+0x18],
 // три элемента по 16 байт {объект, ctrl} (Bronze, Silver, Gold); у задания +0x18 тип, +0x44 цель, +0x48 статус (0 идёт, 2 выполнено, 3 забрано).
 // Значение (Value) игра считает по своей дневной статистике, поэтому здесь сбрасывается статус.
@@ -1031,6 +1051,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                               body:(NSData *)body {
     SMUReportPreviousCrash();
     SMUDailyResetTick();
+    SMUDumpTiers();
     // SMUScanTierObjects(); // подмена TierTitle отключена: игра вместо неизвестного ключа локализации показывает «error»
     NSString *lastRaw = path.lastPathComponent ?: @"";
     NSString *last = lastRaw.lowercaseString;
