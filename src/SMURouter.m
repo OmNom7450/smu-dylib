@@ -465,30 +465,6 @@ static void SMUUpdateCurrentLeague(double totalPower) {
         bp[@"_current_league"] = @(newLeague);
         SMUSaveBackup();
     }
-    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-    uintptr_t (*getMgr)(void) = (uintptr_t (*)(void))(0x1003d7390 + slide);
-    uintptr_t mgr = getMgr();
-    if (mgr) {
-        uintptr_t b = 0; SMURead(mgr + 0x2b0, &b, 8);
-        uint32_t w[24] = {0};
-        if (SMURead(mgr + 0x280, w, sizeof(w))) {
-            NSMutableString *hx = [NSMutableString string];
-            for (int i = 0; i < 24; i++) [hx appendFormat:@"+0x%x=%08x ", 0x280 + i * 4, w[i]];
-            SMULog(@"   -> mgr(0x1003d7390) вокруг 0x2a8: %@", hx);
-        }
-        // Если в менеджере хранится указатель на текущий элемент лиги (b + 0x50 * oldLeague) — сдвигаем на newLeague
-        if (b && newLeague != oldLeague) {
-            uintptr_t oldPtr = b + (uintptr_t)(0x50 * oldLeague);
-            uintptr_t newPtr = b + (uintptr_t)(0x50 * newLeague);
-            for (int off = 0x280; off <= 0x2e0; off += 8) {
-                uintptr_t p = 0;
-                if (SMURead(mgr + off, &p, 8) && p == oldPtr) {
-                    *(uintptr_t *)(mgr + off) = newPtr;
-                    SMULog(@"   -> указатель лиги в mgr+0x%x обновлён: 0x%lx -> 0x%lx", off, (unsigned long)oldPtr, (unsigned long)newPtr);
-                }
-            }
-        }
-    }
     SMULog(@"   -> _current_league обновлён: %d -> %d (сила %.1f)", oldLeague, newLeague, totalPower);
 }
 
