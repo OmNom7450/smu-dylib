@@ -442,6 +442,43 @@ static int SMULoadPowerSlot(void) {
     return gPowerSlot;
 }
 static NSString *SMUReadStdString(uintptr_t sp);
+
+static int32_t SMULeagueForPower(double power) {
+    static const double kThresholds[16] = {
+        0.0, 30.0, 80.0, 140.0, 205.0, 280.0, 365.0, 460.0,
+        500.0, 610.0, 720.0, 830.0, 1250.0, 2000.0, 4000.0, 6000.0
+    };
+    int32_t lg = 0;
+    for (int32_t i = 1; i < 16; i++) {
+        if (power >= kThresholds[i]) lg = i;
+    }
+    return lg;
+}
+
+static void SMUUpdateCurrentLeague(double totalPower) {
+    if (totalPower < 0) return;
+    int32_t newLeague = SMULeagueForPower(totalPower);
+    SMULoadBackupIfNeeded();
+    NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    int32_t oldLeague = bp ? [bp[@"_current_league"] intValue] : 0;
+    if (bp) {
+        bp[@"_current_league"] = @(newLeague);
+        SMUSaveBackup();
+    }
+    if (gCoinAddr && newLeague != oldLeague) {
+        uintptr_t base = gCoinAddr - 0x100;
+        for (int off = 0xb0; off <= 0x140; off += 4) {
+            if (off >= 0xd8 && off <= 0x114) continue;
+            int32_t v = 0;
+            if (SMURead(base + off, &v, 4) && v == oldLeague) {
+                *(int32_t *)(base + off) = newLeague;
+                SMULog(@"   -> _current_league в памяти (base+0x%x): %d -> %d (сила %.1f)", off, oldLeague, newLeague, totalPower);
+            }
+        }
+    }
+    SMULog(@"   -> _current_league обновлён: %d -> %d (сила %.1f)", oldLeague, newLeague, totalPower);
+}
+
 // Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
 static NSInteger gRUCoins = -1; static double gRUPower = -1; // итог последнего RankUp для ответа сервера
 static NSString *SMUApplyRankUpInGame(BOOL *refused) {
@@ -545,7 +582,8 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
       else if (bp0) { NSMutableDictionary *ip = [bp0[@"_inventoryPower"] isKindOfClass:[NSMutableDictionary class]] ? bp0[@"_inventoryPower"] : nil;
         if (ip) { NSString *k = ridx == 0 ? @"Common" : ridx == 1 ? @"Uncommon" : [NSString stringWithFormat:@"Rare%ld", (long)ridx - 1];
           ip[k] = @([ip[k] doubleValue] + dpw); tot = 0; for (id kk in ip) tot += [ip[kk] doubleValue]; SMUSaveBackup(); SMULog(@"   -> сила по Backup: %@ += %.1f, всего %.1f", k, dpw, tot); } }
-      gRUPower = tot; }
+      gRUPower = tot;
+      if (gRUPower >= 0) SMUUpdateCurrentLeague(gRUPower); }
     // Держим сохранённую копию в актуальном состоянии: следующий запуск без Backup.php всё равно найдёт профиль.
     { NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
       int32_t lc = 0; if (bp && gCoinAddr && SMURead(gCoinAddr, &lc, 4)) bp[@"Coins"] = @(lc);
@@ -788,6 +826,9 @@ static void SMUAddTeamPower(NSInteger ridx, float delta) {
     if (slot < 0) return;
     *(float *)(base + 0xd8 + 4 * slot) = fl[slot] + delta;
     SMULog(@"   -> командная сила (слот %d): %.1f -> %.1f", slot, fl[slot], fl[slot] + delta);
+    double tot = delta;
+    for (int i = 0; i < 7; i++) tot += fl[i];
+    SMUUpdateCurrentLeague(tot);
 }
 static NSString *SMUReadStdString(uintptr_t sp) {
     uint8_t b17 = 0; if (!SMURead(sp + 0x17, &b17, 1)) return nil;
@@ -1271,7 +1312,10 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 // игра затем делает у себя локально (колбэк RankUp 0x100562fd0).
                 NSMutableDictionary *o4 = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @1}];
                 if (gRUCoins >= 0) o4[@"inventory"] = @{@"coins": @(gRUCoins)};
-                if (gRUPower >= 0) o4[@"team_power"] = @(gRUPower);
+                if (gRUPower >= 0) {
+                    o4[@"team_power"] = @(gRUPower);
+                    o4[@"_current_league"] = @(SMULeagueForPower(gRUPower));
+                }
                 SMULog(@"   -> RankUp ответ: inventory.coins=%ld team_power=%.1f", (long)gRUCoins, gRUPower);
                 if (preq[@"srequestID"]) o4[@"srequestID"] = @[preq[@"srequestID"]];
                 return SMUPortalResponseRaw(o4);
