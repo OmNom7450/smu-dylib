@@ -1325,6 +1325,27 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             int32_t amt = 0;
             if ([rows isKindOfClass:[NSArray class]] && [preq[@"objIndex"] isKindOfClass:[NSArray class]])
                 for (id oi in preq[@"objIndex"]) { NSInteger k = [oi integerValue] - 1; if (k >= 0 && k < (NSInteger)rows.count) { NSArray *rw = rows[k]; if ([rw isKindOfClass:[NSArray class]] && rw.count) amt += (int32_t)[rw[0] integerValue]; } }
+            { // Награда за завершение выпуска (Gameplay.IssueNCompleteReward): последняя (босс) миссия выпуска, один раз на выпуск.
+              static const int kFinalIds[6] = {25, 50, 75, 111, 159, 208}, kIssueCash[6] = {6, 10, 15, 20, 25, 30};
+              NSInteger mid = [preq[@"issue"] integerValue];
+              for (int q = 0; q < 6; q++) if (mid == kFinalIds[q]) {
+                  NSString *key = [NSString stringWithFormat:@"smu_issue_reward_%d", q + 1];
+                  if (![[NSUserDefaults standardUserDefaults] boolForKey:key]) {
+                      amt += kIssueCash[q]; [[NSUserDefaults standardUserDefaults] setBool:YES forKey:key]; [[NSUserDefaults standardUserDefaults] synchronize];
+                      SMULog(@"   -> выпуск %d завершён: +%d ISO-8 (Issue%dCompleteReward)", q + 1, kIssueCash[q], q + 1);
+                  } else SMULog(@"   -> выпуск %d: награда за завершение уже выдавалась", q + 1);
+              } }
+            { // Награда за завершение выпуска (GameData.Gameplay.Issue1..6CompleteReward): финальный босс выпуска, MissionID 25/50/75/111/159/208.
+              // Один раз на выпуск (флаг в NSUserDefaults).
+              static const int kFinal[6] = {25, 50, 75, 111, 159, 208}, kRew[6] = {6, 10, 15, 20, 25, 30};
+              int mid = [preq[@"issue"] intValue];
+              for (int n = 0; n < 6; n++) if (kFinal[n] == mid) {
+                  NSString *key = [NSString stringWithFormat:@"smu_issue_done_%d", n + 1];
+                  NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+                  if ([ud boolForKey:key]) SMULog(@"   -> выпуск %d уже завершён ранее — награда за выпуск не повторяется", n + 1);
+                  else { amt += kRew[n]; [ud setBool:YES forKey:key]; [ud synchronize]; SMULog(@"   -> завершён выпуск %d (босс %d): +%d ISO-8", n + 1, mid, kRew[n]); }
+              }
+            }
             int32_t cashBefore = -1; { int32_t cb = 0; if (amt > 0 && gCoinAddr && SMURead(gCoinAddr - 4, &cb, 4)) cashBefore = cb; }
             NSString *er = amt > 0 ? SMUAddCurrency(YES, amt) : @"в целях нет ISO-8";
             if (!er && amt > 0) {
