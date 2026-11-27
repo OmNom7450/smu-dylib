@@ -34,6 +34,20 @@ static NSString *const kSMUHandledKey = @"SMUHandled";
 }
 @end
 
+
+// Режим «без внешней сети»: всё, что не наш сервер и не loopback (реклама, аналитика, соцсети), отвечает сразу ошибкой.
+// Иначе при отсутствии/плохом интернете игра висит на DNS и таймаутах этих запросов. Вернуть реальную сеть можно
+// ключом "allow_external_network": true в smu_mock.json.
+static BOOL SMUHostIsLoopbackC(const char *h) { return h && (!strcmp(h, "127.0.0.1") || !strcmp(h, "localhost") || !strcmp(h, "::1")); }
+static BOOL SMUBlockExternal(void) {
+    static BOOL v; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        id c = SMUConfig()[@"allow_external_network"];
+        v = !([c isKindOfClass:[NSNumber class]] && [c boolValue]);
+    });
+    return v;
+}
+
 #pragma mark - NSURLProtocol
 
 @implementation SMUURLProtocol {
@@ -65,13 +79,18 @@ static NSString *const kSMUHandledKey = @"SMUHandled";
     if (!SMUHostIsLoopback(u.host)) {
         SMULogOnce([NSString stringWithFormat:@"DIAG url-request: %@://%@%@", scheme, u.host, u.path ?: @""]);
     }
-    return SMUHostIsRedirected(u.host);
+    if (SMUHostIsRedirected(u.host)) return YES;
+    return SMUBlockExternal() && !SMUHostIsLoopback(u.host);
 }
 
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
 
 - (void)startLoading {
     NSURL *orig = self.request.URL;
+    if (!SMUHostIsRedirected(orig.host) && !SMUHostIsLoopback(orig.host)) {
+        [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNotConnectedToInternet userInfo:nil]];
+        return;
+    }
     NSURLComponents *c = [NSURLComponents componentsWithURL:orig resolvingAgainstBaseURL:NO];
     c.scheme = @"http";
     c.host = @"127.0.0.1";
@@ -193,6 +212,7 @@ static int smu_getaddrinfo(const char *node, const char *service,
     if (node && SMUHttpPort() && (SMUHostIsRedirectedC(node) || strcmp(node, "https") == 0)) {
         return getaddrinfo("127.0.0.1", service, hints, res);
     }
+    if (node && SMUBlockExternal() && !SMUHostIsLoopbackC(node)) return EAI_NONAME;
     return getaddrinfo(node, service, hints, res);
 }
 
@@ -203,6 +223,7 @@ static struct hostent *smu_gethostbyname(const char *name) {
     if (name && SMUHttpPort() && SMUHostIsRedirectedC(name)) {
         return gethostbyname("127.0.0.1");
     }
+    if (name && SMUBlockExternal() && !SMUHostIsLoopbackC(name)) { h_errno = HOST_NOT_FOUND; return NULL; }
     return gethostbyname(name);
 }
 
@@ -235,6 +256,10 @@ static int smu_connect(int s, const struct sockaddr *addr, socklen_t len) {
                 return connect(s, (const struct sockaddr *)&in, sizeof in);
             }
         }
+    }
+    if (addr && SMUBlockExternal() && ((addr->sa_family == AF_INET && ((const struct sockaddr_in *)addr)->sin_addr.s_addr != htonl(INADDR_LOOPBACK)) ||
+                                         (addr->sa_family == AF_INET6 && !IN6_IS_ADDR_LOOPBACK(&((const struct sockaddr_in6 *)addr)->sin6_addr)))) {
+        errno = ENETUNREACH; return -1;
     }
     return connect(s, addr, len);
 }
