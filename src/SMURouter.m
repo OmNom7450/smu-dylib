@@ -682,6 +682,7 @@ static void SMUScanTierObjects(void) {
                         found++;
                         // Название уровня — ключ локализации std::string (+0: ptr, +8: размер, +0x10: ёмкость|бит 63). Подменяем текст ключа на
                         // готовое название (если ключа нет в таблице, игра показывает сам текст). <30 — Rookie, 30..79.9 — Intermediate.
+                        if ([nm isEqualToString:@"Rookie"] || [nm isEqualToString:@"Intermediate"]) patched++;
                         NSString *want = [nm hasPrefix:@"STATICUI.LEAGUE_1_NAME"] ? @"Rookie" : [nm hasPrefix:@"STATICUI.LEAGUE_2_NAME"] ? @"Intermediate" : nil;
                         uintptr_t dp = 0, cap = 0;
                         if (want && SMURead(o, &dp, 8) && SMURead(o + 0x10, &cap, 8) && (cap >> 63) && dp && want.length < (cap & 0x7fffffffffffffffULL)) {
