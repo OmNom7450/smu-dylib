@@ -696,7 +696,7 @@ static int SMUPatchLeagueText(void) {
 // Диагностика TierTitle: ищем в памяти объекты уровней командной силы (Leagues): два float подряд RangeStart/RangeEnd
 // (4.0/29.9 и 30.0/79.9) по смещениям +0x18/+0x1c (так их читает 0x1001f99e8/0x1001f99f0). Логируем объект и строку по +0.
 static void SMUScanTierObjects(void) {
-    static BOOL done = NO; static int tries = 0; if (done || ++tries > 80) return;
+    static BOOL done = NO; static int tries = 0; if (done || ++tries > 15) return;
     if (SMUPatchLeagueText() >= 2) done = YES;
     const float pairs[2][2] = {{4.0f, 29.9f}, {30.0f, 79.9f}};
     uint32_t keys[2][2]; memcpy(keys, pairs, sizeof keys);
@@ -714,7 +714,6 @@ static void SMUScanTierObjects(void) {
                     for (int k = 0; k < 2; k++) if (a == keys[k][0] && b == keys[k][1]) {
                         uintptr_t o = addr + off + i - 0x18; uint32_t w[16] = {0}; SMURead(o, w, 64);
                         NSString *nm = SMUReadStdString(o);
-                        SMULog(@"   -> TierTitle: объект 0x%lx (диапазон %.1f-%.1f) строка+0=\"%@\" слова: %x %x %x %x %x %x %x %x %x %x %x %x", (unsigned long)o, pairs[k][0], pairs[k][1], nm ?: @"?", w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
                         found++;
                         // Название уровня — ключ локализации std::string (+0: ptr, +8: размер, +0x10: ёмкость|бит 63). Подменяем текст ключа на
                         // готовое название (если ключа нет в таблице, игра показывает сам текст). <30 — Rookie, 30..79.9 — Intermediate.
