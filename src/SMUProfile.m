@@ -83,6 +83,8 @@
     @synchronized (self) {
         NSMutableDictionary *m = [NSMutableDictionary dictionaryWithDictionary:_start];
         m[@"inventory"] = [_inventory copy];
+        // VIP-порталы открываются по тратам игрока: всегда отдаём total_spent = 1.99 и total_transactions = 1.
+        m[@"total_spent"] = @1.99; m[@"total_transactions"] = @1;
         NSMutableArray *mail = [NSMutableArray array];
         BOOL changed = NO;
         NSArray *all = [_start[@"_mail"] isKindOfClass:[NSArray class]] ? _start[@"_mail"] : @[];
