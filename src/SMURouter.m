@@ -611,6 +611,26 @@ static NSString *SMUAddCurrency(BOOL cash, int32_t amount) {
 }
 
 typedef struct { uint64_t a, b, c; } SMUBig;
+// Уровни командной силы (TierTitle). Из разбора: менеджер = 0x1003d7390(); контейнер = менеджер + 0x2a8; уровни — массив по 0x50 байт
+// в [контейнер+8], имя уровня — std::string в начале элемента (его копирует 0x1001f99d4 в поле TierTitle). Пока только дамп в лог.
+static void SMUDumpTiers(void) {
+    static int dumps = 0; if (dumps >= 2) return;
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    uintptr_t (*getMgr)(void) = (uintptr_t (*)(void))(0x1003d7390 + slide);
+    uintptr_t mgr = getMgr(); if (!mgr) return;
+    uintptr_t cont = mgr + 0x2a8, b = 0, e = 0;
+    if (!SMURead(cont + 8, &b, 8) || !SMURead(cont + 16, &e, 8) || !b || e < b || (e - b) > 0x50 * 64) { if (dumps++ == 0) SMULog(@"   -> уровни силы: массив не найден (mgr=0x%lx)", (unsigned long)mgr); return; }
+    dumps++;
+    SMULog(@"   -> уровни силы: mgr=0x%lx массив=0x%lx элементов=%lu", (unsigned long)mgr, (unsigned long)b, (unsigned long)((e - b) / 0x50));
+    for (uintptr_t a = b; a < e; a += 0x50) {
+        uint8_t w[0x50] = {0}; SMURead(a, w, 0x50);
+        NSString *nm = SMUReadStdString(a);
+        NSMutableString *hx = [NSMutableString string]; for (int i = 0x18; i < 0x50; i += 4) [hx appendFormat:@"%08x ", *(uint32_t *)(w + i)];
+        SMULog(@"      уровень %lu: имя=\"%@\" поля+0x18: %@", (unsigned long)((a - b) / 0x50), nm, hx);
+    }
+    SMULogFlush();
+}
+
 // Сброс ежедневных заданий раз в 24 часа. Из разбора: корень игры = getSp().a (0x10017d4b0); массив заданий — [root+0x18],
 // три элемента по 16 байт {объект, ctrl} (Bronze, Silver, Gold); у задания +0x18 тип, +0x44 цель, +0x48 статус (0 идёт, 2 выполнено, 3 забрано).
 // Значение (Value) игра считает по своей дневной статистике, поэтому здесь сбрасывается статус.
@@ -656,6 +676,85 @@ static void SMUDailyResetTick(void) {
     if (last == day) return;
     if (SMUResetDailyChallenges()) { [ud setInteger:day forKey:@"smu_dc_day"]; [ud synchronize]; pending = NO; SMULog(@"   -> задания: сутки %ld (были %ld)", day, last); }
     else if (!pending) { pending = YES; SMULog(@"   -> задания: пора сбросить (сутки %ld, были %ld), но объекты заданий пока не готовы — повторю при следующем запросе", day, last); }
+}
+
+// Названия уровней командной силы показываются из таблицы локализации (в русской игре «Новичок» и «Стажёр»). Ищем эти строки UTF-8
+// в памяти (целиком, между нулевыми байтами) и переписываем на месте, не меняя длину: «Новичок» (14 байт) -> «Rookie» + пробелы,
+// «Стажёр» (12 байт) -> «Intermediate» (12 байт).
+static int SMUPatchLeagueText(void) {
+    static int gotA = 0, gotB = 0;
+    const char *srcA = "\xD0\x9D\xD0\xBE\xD0\xB2\xD0\xB8\xD1\x87\xD0\xBE\xD0\xBA"; // Новичок
+    const char *srcB = "\xD0\xA1\xD1\x82\xD0\xB0\xD0\xB6\xD1\x91\xD1\x80";           // Стажёр
+    const char dstA[15] = "Rookie        ", dstB[13] = "Intermediate";
+    vm_address_t addr = 0;
+    while (1) {
+        vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+        if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
+            size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk + 64);
+            for (size_t off = 0; off < size; off += chunk) {
+                size_t n = MIN(chunk + 64, (size_t)size - off); vm_size_t got = 0;
+                if (vm_read_overwrite(mach_task_self(), addr + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
+                for (size_t i = 1; i + 16 <= got && i < chunk + 1; i++) {
+                    if (buf[i] != 0xD0) continue;
+                    BOOL isA = memcmp(buf + i, srcA, 14) == 0, isB = !isA && memcmp(buf + i, srcB, 12) == 0;
+                    if (!isA && !isB) continue;
+                    size_t L = isA ? 14 : 12;
+                    if (buf[i - 1] != 0 || buf[i + L] != 0) continue; // только строка целиком
+                    vm_write(mach_task_self(), (vm_address_t)(addr + off + i), (vm_offset_t)(isA ? dstA : dstB), (mach_msg_type_number_t)L);
+                    if (isA) gotA++; else gotB++;
+                    SMULog(@"   -> TierTitle: текст «%@» переписан по адресу 0x%lx", isA ? @"Новичок" : @"Стажёр", (unsigned long)(addr + off + i));
+                }
+            }
+            free(buf);
+        }
+        addr += size;
+    }
+    return (gotA > 0 ? 1 : 0) + (gotB > 0 ? 1 : 0);
+}
+
+// Диагностика TierTitle: ищем в памяти объекты уровней командной силы (Leagues): два float подряд RangeStart/RangeEnd
+// (4.0/29.9 и 30.0/79.9) по смещениям +0x18/+0x1c (так их читает 0x1001f99e8/0x1001f99f0). Логируем объект и строку по +0.
+static void SMUScanTierObjects(void) {
+    static BOOL done = NO; static int tries = 0; if (done || ++tries > 15) return;
+    if (SMUPatchLeagueText() >= 2) done = YES;
+    const float pairs[2][2] = {{4.0f, 29.9f}, {30.0f, 79.9f}};
+    uint32_t keys[2][2]; memcpy(keys, pairs, sizeof keys);
+    vm_address_t addr = 0; int found = 0, patched = 0;
+    while (found < 12) {
+        vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+        if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
+            size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk + 64);
+            for (size_t off = 0; off < size && found < 12; off += chunk) {
+                size_t n = MIN(chunk + 64, (size_t)size - off); vm_size_t got = 0;
+                if (vm_read_overwrite(mach_task_self(), addr + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
+                for (size_t i = 0x18; i + 8 <= got && i < chunk + 0x18 && found < 12; i += 4) {
+                    uint32_t a = *(uint32_t *)(buf + i), b = *(uint32_t *)(buf + i + 4);
+                    for (int k = 0; k < 2; k++) if (a == keys[k][0] && b == keys[k][1]) {
+                        uintptr_t o = addr + off + i - 0x18; uint32_t w[16] = {0}; SMURead(o, w, 64);
+                        NSString *nm = SMUReadStdString(o);
+                        found++;
+                        // Название уровня — ключ локализации std::string (+0: ptr, +8: размер, +0x10: ёмкость|бит 63). Подменяем текст ключа на
+                        // готовое название (если ключа нет в таблице, игра показывает сам текст). <30 — Rookie, 30..79.9 — Intermediate.
+                        // Подмена ключа даёт в игре «error» (таблица локализации не знает такой ключ), поэтому возвращаем исходные ключи;
+                        // сам текст меняется ниже, в таблице локализации (SMUPatchLeagueText).
+                        NSString *orig = ([nm isEqualToString:@"Rookie"] && pairs[k][0] == 4.0f) ? @"STATICUI.LEAGUE_1_NAME.text" : ([nm isEqualToString:@"Intermediate"] && pairs[k][0] == 30.0f) ? @"STATICUI.LEAGUE_2_NAME.text" : nil;
+                        uintptr_t dp = 0, cap = 0;
+                        if (orig && SMURead(o, &dp, 8) && SMURead(o + 0x10, &cap, 8) && (cap >> 63) && dp && orig.length < (cap & 0x7fffffffffffffffULL)) {
+                            const char *cs = orig.UTF8String; size_t L = strlen(cs); uint64_t nl = L;
+                            vm_write(mach_task_self(), (vm_address_t)dp, (vm_offset_t)cs, (mach_msg_type_number_t)(L + 1));
+                            vm_write(mach_task_self(), (vm_address_t)(o + 8), (vm_offset_t)&nl, 8);
+                            SMULog(@"   -> TierTitle: ключ объекта 0x%lx возвращён: %@", (unsigned long)o, orig);
+                        }
+                    }
+                }
+            }
+            free(buf);
+        }
+        addr += size;
+    }
+    SMULog(@"   -> TierTitle: найдено объектов %d, переименовано %d", found, patched); SMULogFlush();
 }
 
 // ---- Выдача награды портала прямо в памяти игры ----
@@ -952,6 +1051,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                               body:(NSData *)body {
     SMUReportPreviousCrash();
     SMUDailyResetTick();
+    SMUDumpTiers();
+    // SMUScanTierObjects(); // подмена TierTitle отключена: игра вместо неизвестного ключа локализации показывает «error»
     NSString *lastRaw = path.lastPathComponent ?: @"";
     NSString *last = lastRaw.lowercaseString;
     NSString *bodyStr = @"";
