@@ -674,6 +674,64 @@ static void SMUDumpTiers(void) {
     SMULogFlush();
 }
 
+static NSString *SMUReadStdString(uintptr_t sp);
+// ---- Портал подкрепления: таймер ----
+// Из разбора: кнопка портала показывает «00:-1» (недоступна), когда в менеджере таймера (vtable 0x101917458, 0x50 байт) нет записи
+// [имя портала] -> время последнего открытия (map по this+0x38, функция расчёта 0x1003eb280 возвращает -1 без записи или при -1).
+// Записываем время «давно» через родной сеттер 0x1003eaf28(mgr, std::string*, int64) — портал сразу готов (ResetTime = 240 мин).
+// Менеджеры ищем по vtable в куче; имя берём через 0x1001b1cb4([mgr+8]) -> 0x100228d18.
+static void SMUFixTimerPortals(void) {
+    static BOOL busy = NO; static CFAbsoluteTime last = 0; static double gap = 20.0;
+    CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
+    if (busy || nowT - last < gap) return;
+    busy = YES; last = nowT;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+        uint64_t vt = 0x101917458ULL + (uint64_t)slide;
+        NSMutableArray *hits = [NSMutableArray array];
+        vm_address_t addr = 0;
+        while (hits.count < 16) {
+            vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+            if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
+                size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk + 16);
+                for (size_t off = 0; off < size; off += chunk) {
+                    size_t n = MIN(chunk + 16, (size_t)size - off); vm_size_t got = 0;
+                    if (vm_read_overwrite(mach_task_self(), addr + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
+                    for (size_t i = 0; i + 8 <= got && i < chunk; i += 8)
+                        if (*(const uint64_t *)(buf + i) == vt) [hits addObject:@((unsigned long long)(addr + off + i))];
+                }
+                free(buf);
+            }
+            addr += size;
+        }
+        NSArray *found = [hits copy];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            int fixed = 0;
+            for (NSNumber *h in found) {
+                uintptr_t m = (uintptr_t)h.unsignedLongLongValue; uintptr_t def = 0, mapEnd = 0;
+                if (!SMURead(m + 8, &def, 8) || !def || !SMURead(m + 0x38, &mapEnd, 8) || !mapEnd) continue;
+                // 0x1001b1cb4(def) -> sret shared_ptr {obj, ctrl}; 0x100228d18(obj) -> std::string*
+                SMUBig (*getObj)(void *) = (SMUBig (*)(void *))(0x1001b1cb4 + slide);
+                void *(*getName)(void *) = (void *(*)(void *))(0x100228d18 + slide);
+                void (*setTs)(void *, void *, int64_t) = (void (*)(void *, void *, int64_t))(0x1003eaf28 + slide);
+                SMUBig r = getObj((void *)def);
+                if (!r.a) continue;
+                void *nm = getName((void *)(uintptr_t)r.a);
+                NSString *name = nm ? SMUReadStdString((uintptr_t)nm) : nil;
+                if (![name hasPrefix:@"Portal_Timer_"]) continue;
+                setTs((void *)m, nm, (int64_t)time(NULL) - 86400);
+                fixed++;
+                SMULog(@"   -> таймер портала %@ (менеджер 0x%lx): время последнего открытия сброшено — портал доступен", name, (unsigned long)m);
+            }
+            if (fixed == 0) SMULog(@"   -> таймер портала: менеджеров найдено %lu, подходящих нет", (unsigned long)found.count);
+            gap = fixed ? 300.0 : 20.0;
+            SMULogFlush();
+            busy = NO;
+        });
+    });
+}
+
 // Сброс ежедневных заданий раз в 24 часа. Из разбора: корень игры = getSp().a (0x10017d4b0); массив заданий — [root+0x18],
 // три элемента по 16 байт {объект, ctrl} (Bronze, Silver, Gold); у задания +0x18 тип, +0x44 цель, +0x48 статус (0 идёт, 2 выполнено, 3 забрано).
 // Значение (Value) игра считает по своей дневной статистике, поэтому здесь сбрасывается статус.
@@ -1148,6 +1206,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                               body:(NSData *)body {
     SMUReportPreviousCrash();
     SMUDailyResetTick();
+    SMUFixTimerPortals();
     SMUSyncBalances();
     SMUDumpTiers();
     // SMUScanTierObjects(); // подмена TierTitle отключена: игра вместо неизвестного ключа локализации показывает «error»
@@ -1322,6 +1381,16 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     // как есть и пишем в лог, что ответила игра, чтобы уточнить на следующем шаге.
     {
         NSDictionary *preq = [lp containsString:@"/api/v"] ? SMUDecodePortalBody(body, query) : nil;
+        // Портал подкрепления (бесплатный, таймерный): пул зависит от лиги — _current_league 0 -> Portal_Timer_00, 1 -> Portal_Timer_01.
+        // Подменяем имя портала в разобранном запросе до обработчиков (сами обработчики не меняются), валюта не списывается.
+        if ([preq[@"portal_name"] isKindOfClass:[NSString class]] && [preq[@"portal_name"] hasPrefix:@"Portal_Timer_"]) {
+            SMULoadBackupIfNeeded();
+            id bpf = gSMUBackup[@"Profile"]; NSInteger lg = [bpf isKindOfClass:[NSDictionary class]] ? [bpf[@"_current_league"] integerValue] : 0;
+            NSString *tn = lg >= 1 ? @"Portal_Timer_01" : @"Portal_Timer_00";
+            NSMutableDictionary *mp = [preq mutableCopy]; mp[@"portal_name"] = tn;
+            SMULog(@"   -> портал подкрепления: %@ -> %@ (лига %ld), бесплатно", preq[@"portal_name"], tn, (long)lg);
+            preq = mp;
+        }
         if (preq) SMUScanIfRequested(NO);
         if ([lp hasSuffix:@"/common/backup.php"] && [preq[@"data"] isKindOfClass:[NSDictionary class]]) {
             // Глубокая изменяемая копия состояния игрока для проверки апгрейдов.
