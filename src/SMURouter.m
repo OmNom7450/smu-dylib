@@ -1434,6 +1434,46 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(rv);
         }
+        if ([lp hasSuffix:@"/validation/buyitems.php"]) {
+            // Покупка расходника за ISO-8 (запрос: {"item":"Consumable_X"}, по одной штуке). Цены заданы пользователем.
+            static NSDictionary *prices = nil;
+            if (!prices) prices = @{@"Consumable_Alliance_Token": @7, @"Consumable_ComboAttack": @2, @"Consumable_HeightenedSense": @5, @"Consumable_Hunter": @1};
+            NSString *item = [preq[@"item"] isKindOfClass:[NSString class]] ? preq[@"item"] : @"";
+            int32_t price = (int32_t)[prices[item] intValue];
+            NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
+            if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
+            if (!price) { SMULog(@"   -> portal BuyItems %@: цена неизвестна — оставляю как есть", item); return SMUPortalResponseRaw(rv); }
+            SMUAddCurrency(YES, 0);   // находит адрес баланса (если ещё не найден)
+            int32_t cash = -1, coins = 0;
+            if (gCoinAddr) { SMURead(gCoinAddr - 4, &cash, 4); SMURead(gCoinAddr, &coins, 4); }
+            if (cash < 0) { NSDictionary *bp = gSMUBackup[@"Profile"]; if ([bp isKindOfClass:[NSDictionary class]]) cash = (int32_t)[bp[@"Cash"] integerValue]; }
+            if (cash < price) {
+                SMULog(@"   -> portal BuyItems %@ ОТКАЗ: не хватает ISO-8 (%d/%d)", item, cash, price);
+                NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}];
+                if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]];
+                return SMUPortalResponseRaw(e);
+            }
+            NSString *er = gCoinAddr ? SMUAddCurrency(YES, -price) : nil;
+            if (!er && gCoinAddr) {
+                uintptr_t ca = gCoinAddr - 4; int32_t was = cash, want = cash - price;
+                for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        int32_t cur = 0;
+                        if (SMURead(ca, &cur, 4) && cur == was) { *(int32_t *)ca = want; SMULog(@"   -> ISO-8 откатился к %d — выставляю %d снова", cur, want); }
+                    });
+                }
+            }
+            // Количество расходника ведём в копии Backup (Inventory.Consumables).
+            NSMutableDictionary *inv = [gSMUBackup[@"Inventory"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Inventory"] : nil;
+            NSMutableDictionary *cons = [inv[@"Consumables"] isKindOfClass:[NSMutableDictionary class]] ? inv[@"Consumables"] : nil;
+            NSInteger cnt = [cons[item] integerValue] + 1;
+            if (cons) { cons[item] = @(cnt); SMUSaveBackup(); }
+            NSMutableDictionary *iv = [NSMutableDictionary dictionaryWithDictionary:@{@"cash": @(cash - price), @"coins": @(coins), item: @(cnt)}];
+            iv[@"Consumables"] = @{item: @(cnt)};
+            rv[@"inventory"] = iv;
+            SMULog(@"   -> portal BuyItems %@: -%d ISO-8 (%d -> %d), штук теперь %ld (%@) inventory=%@", item, price, cash, cash - price, (long)cnt, er ?: @"ok", iv);
+            return SMUPortalResponseRaw(rv);
+        }
         if ([lp hasSuffix:@"/validation/yellowenemy.php"]) {
             // Золотой враг: GameData.Gameplay.YellowEnemiesCashAward = 1 ISO-8 за убийство (дневной лимит YellowEnemiesDailyMax = 1 не применяем).
             // Ключ "yellow_enemy_cash" в smu_mock.json меняет сумму (0 — отключить).
