@@ -466,18 +466,21 @@ static void SMUUpdateCurrentLeague(double totalPower) {
         SMUSaveBackup();
     }
     SMULog(@"   -> _current_league обновлён: %d -> %d (сила %.1f)", oldLeague, newLeague, totalPower);
-    // Память игры не трогаем: [root+0x498] — не лига (в логе = 9). Где живёт лига, не подтверждено: пишем дамп профильной
-    // структуры (ненулевые слова от баланса-0x100+0x100 на 0x1c0 байт), чтобы найти поле по значениям.
+    // Живая лига в памяти игры. Из разбора: корень игры = getSp().a (0x10017d4b0); объект профиля — shared_ptr в [root+0x960]
+    // (геттер 0x10058a3a8); текущая лига — int32 [profile+0x334] (геттер 0x100389828 `ldr w0,[x0,#0x334]`), ею пользуется экран
+    // рангов/акций (LeagueIndex -> объект лиги). ([root+0x498] — не лига, это язык.) Лигу только повышаем.
     {
-        static int dumps = 0;
-        if (dumps++ < 3 && gCoinAddr) {
-            uintptr_t base = gCoinAddr - 0x100; int32_t w[112] = {0};
-            if (SMURead(base + 0x100, w, sizeof(w))) {
-                NSMutableString *ms = [NSMutableString string];
-                for (int i = 0; i < 112; i++) if (w[i]) [ms appendFormat:@" +0x%x=%d(%g)", 0x100 + i * 4, w[i], *(float *)&w[i]];
-                SMULog(@"   -> дамп профиля (сила=%.1f, расчётная лига=%d):%@", totalPower, newLeague, ms);
-            }
-        }
+        typedef struct { uint64_t a, b, c; } SMULgBig;
+        intptr_t sl = _dyld_get_image_vmaddr_slide(0);
+        SMULgBig (*getSp)(void) = (SMULgBig (*)(void))(0x10017d4b0 + sl);
+        uintptr_t root = (uintptr_t)getSp().a, prof = 0; int32_t cur = -1, pc = -1;
+        if (root && SMURead(root + 0x960, &prof, 8) && prof && SMURead(prof + 0x334, &cur, 4) && cur >= 0 && cur < 32) {
+            SMURead(prof + 0x100, &pc, 4);
+            if (newLeague > cur) {
+                *(int32_t *)(prof + 0x334) = newLeague;
+                SMULog(@"   -> лига в памяти игры [profile+0x334] (профиль 0x%lx, coins там=%d): %d -> %d", (unsigned long)prof, pc, cur, newLeague);
+            } else SMULog(@"   -> лига в памяти игры уже %d (расчётная %d)", cur, newLeague);
+        } else SMULog(@"   -> лига в памяти не прочитана (root=0x%lx profile=0x%lx значение %d)", (unsigned long)root, (unsigned long)prof, cur);
     }
 }
 
