@@ -466,21 +466,7 @@ static void SMUUpdateCurrentLeague(double totalPower) {
         SMUSaveBackup();
     }
     SMULog(@"   -> _current_league обновлён: %d -> %d (сила %.1f)", oldLeague, newLeague, totalPower);
-    // Живое значение лиги в памяти игры. Из разбора: корень игры = getSp().a (0x10017d4b0); текущая лига — int32 по [root+0x498]
-    // (геттер 0x1005842f8 `ldr w0,[x0,#0x498]` его читает для RequirementLeague/блокировки акций, сеттер 0x10058b3d4 `str w1,[x0,#0x498]`,
-    // при загрузке сохранения пишется в 0x100581c38). Лигу только повышаем.
-    {
-        typedef struct { uint64_t a, b, c; } SMULgBig;
-        intptr_t sl = _dyld_get_image_vmaddr_slide(0);
-        SMULgBig (*getSp)(void) = (SMULgBig (*)(void))(0x10017d4b0 + sl);
-        uintptr_t root = (uintptr_t)getSp().a; int32_t cur = -1;
-        if (root && SMURead(root + 0x498, &cur, 4) && cur >= 0 && cur < 64) {
-            if (newLeague > cur) {
-                *(int32_t *)(root + 0x498) = newLeague;
-                SMULog(@"   -> лига в памяти игры [root+0x498]: %d -> %d", cur, newLeague);
-            } else SMULog(@"   -> лига в памяти игры уже %d (расчётная %d)", cur, newLeague);
-        } else SMULog(@"   -> лига в памяти не прочитана (root=0x%lx, значение %d)", (unsigned long)root, cur);
-    }
+    // Память игры не трогаем: [root+0x498] оказался уровнем игрока (в логе = 9; его читает «SetLevelRequiredText»), а не лигой.
 }
 
 // Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
