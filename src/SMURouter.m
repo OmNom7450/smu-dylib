@@ -711,6 +711,19 @@ static BOOL SMUResetDailyChallenges(void) {
     SMULog(@"   -> задания сброшены: статусы %d/%d/%d -> 1, Value -> 0.0 (цели %d/%d/%d)", st[0], st[1], st[2], tg[0], tg[1], tg[2]);
     return YES;
 }
+// Согласование балансов: живые значения в памяти игры (cash = gCoinAddr-4, coins = gCoinAddr; они же уходят в inventory.cash/coins)
+// считаются эталоном. Если Profile.Cash / Profile.Coins в копии Backup отличаются — приравниваем их к памяти.
+static void SMUSyncBalances(void) {
+    if (!gCoinAddr) return;
+    int32_t cash = 0, coins = 0;
+    if (!SMURead(gCoinAddr - 4, &cash, 4) || !SMURead(gCoinAddr, &coins, 4) || cash < 0 || coins < 0 || cash > 100000000 || coins > 1000000000) return;
+    NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    if (!bp) return;
+    BOOL ch = NO;
+    if ([bp[@"Cash"] integerValue] != cash) { SMULog(@"   -> синхронизация: Profile.Cash %@ -> %d", bp[@"Cash"], cash); bp[@"Cash"] = @(cash); ch = YES; }
+    if ([bp[@"Coins"] integerValue] != coins) { SMULog(@"   -> синхронизация: Profile.Coins %@ -> %d", bp[@"Coins"], coins); bp[@"Coins"] = @(coins); ch = YES; }
+    if (ch) SMUSaveBackup();
+}
 static void SMUDailyResetTick(void) {
     // Сброс при смене суток по UTC (так же считает таймер «Осталось» в игре); при первом запуске новой сборки — сразу.
     static BOOL pending = NO;
@@ -1135,6 +1148,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                               body:(NSData *)body {
     SMUReportPreviousCrash();
     SMUDailyResetTick();
+    SMUSyncBalances();
     SMUDumpTiers();
     // SMUScanTierObjects(); // подмена TierTitle отключена: игра вместо неизвестного ключа локализации показывает «error»
     NSString *lastRaw = path.lastPathComponent ?: @"";
@@ -1315,6 +1329,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             gSMUBackup = bd ? [NSJSONSerialization JSONObjectWithData:bd options:NSJSONReadingMutableContainers error:nil] : nil;
             SMULog(@"   -> backup stored: coins=%@", gSMUBackup[@"Profile"][@"Coins"]);
             SMUSaveBackup();
+            SMUSyncBalances();
         }
         if ([lp hasSuffix:@"/validation/rankup.php"]) {
             SMUScanIfRequested(YES);
