@@ -466,7 +466,19 @@ static void SMUUpdateCurrentLeague(double totalPower) {
         SMUSaveBackup();
     }
     SMULog(@"   -> _current_league обновлён: %d -> %d (сила %.1f)", oldLeague, newLeague, totalPower);
-    // Память игры не трогаем: [root+0x498] оказался уровнем игрока (в логе = 9; его читает «SetLevelRequiredText»), а не лигой.
+    // Память игры не трогаем: [root+0x498] — не лига (в логе = 9). Где живёт лига, не подтверждено: пишем дамп профильной
+    // структуры (ненулевые слова от баланса-0x100+0x100 на 0x1c0 байт), чтобы найти поле по значениям.
+    {
+        static int dumps = 0;
+        if (dumps++ < 3 && gCoinAddr) {
+            uintptr_t base = gCoinAddr - 0x100; int32_t w[112] = {0};
+            if (SMURead(base + 0x100, w, sizeof(w))) {
+                NSMutableString *ms = [NSMutableString string];
+                for (int i = 0; i < 112; i++) if (w[i]) [ms appendFormat:@" +0x%x=%d(%g)", 0x100 + i * 4, w[i], *(float *)&w[i]];
+                SMULog(@"   -> дамп профиля (сила=%.1f, расчётная лига=%d):%@", totalPower, newLeague, ms);
+            }
+        }
+    }
 }
 
 // Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
