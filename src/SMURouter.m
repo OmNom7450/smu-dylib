@@ -860,6 +860,25 @@ static int SMUCostumeDefExists(NSString *name, intptr_t slide) {
     free(mem);
     return r.a ? 1 : 0;
 }
+// Количество расходника в памяти игры: менеджер инвентаря 0x1003d7444, поиск предмета по имени 0x1006db98c(mgr, std::string*)
+// -> shared_ptr {obj, ctrl}; счётчик — int32 по obj+0x10 (геттер 0x1002cf5a0). Возвращает адрес счётчика или 0.
+static uintptr_t SMUConsumableCountAddr(NSString *name) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+    SMUBig (*look)(void *, void *) = (SMUBig (*)(void *, void *))(0x1006db98c + slide);
+    __block uintptr_t res = 0;
+    void (^go)(void) = ^{
+        void *mgr = getMgr(); if (!mgr) return;
+        NSData *d = [name dataUsingEncoding:NSUTF8StringEncoding];
+        char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
+        uint64_t key[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
+        SMUBig r = look(mgr, key);
+        free(mem);
+        if (r.a) res = (uintptr_t)r.a + 0x10;
+    };
+    if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
+    return res;
+}
 static void SMUStoreCostumeLine(NSString *sid, NSString *line);
 static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allowAdd) {
     SMULog(@"   -> портал: выдача %@ x%ld — начало", name, (long)amount); SMULogFlush();
@@ -1462,6 +1481,20 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         if (SMURead(ca, &cur, 4) && cur == was) { *(int32_t *)ca = want; SMULog(@"   -> ISO-8 откатился к %d — выставляю %d снова", cur, want); }
                     });
                 }
+            }
+            { // +1 штука в памяти игры (счётчик предмета), с повторной проверкой на откат
+              uintptr_t ca = SMUConsumableCountAddr(item); int32_t c0 = 0;
+              if (ca && SMURead(ca, &c0, 4) && c0 >= 0 && c0 < 100000) {
+                  *(int32_t *)ca = c0 + 1;
+                  SMULog(@"   -> %@ в памяти игры: %d -> %d", item, c0, c0 + 1);
+                  int32_t was = c0, want = c0 + 1;
+                  for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
+                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                          int32_t cur = 0;
+                          if (SMURead(ca, &cur, 4) && cur == was) { *(int32_t *)ca = want; SMULog(@"   -> %@ откатился к %d — выставляю %d", item, cur, want); }
+                      });
+                  }
+              } else SMULog(@"   -> %@: счётчик в памяти игры не найден (addr=0x%lx)", item, (unsigned long)ca);
             }
             // Количество расходника ведём в копии Backup (Inventory.Consumables).
             NSMutableDictionary *inv = [gSMUBackup[@"Inventory"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Inventory"] : nil;
