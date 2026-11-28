@@ -683,6 +683,9 @@ static NSString *SMUReadStdString(uintptr_t sp);
 static void SMUFixTimerPortals(void) {
     static BOOL busy = NO; static CFAbsoluteTime last = 0; static double gap = 20.0;
     CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
+    // Не трогаем игру, пока она грузится: первый запуск — через 90 с после первого запроса (вылет при старте из лога 8d47f371).
+    static CFAbsoluteTime t0 = 0; if (!t0) t0 = nowT;
+    if (nowT - t0 < 90.0) return;
     if (busy || nowT - last < gap) return;
     busy = YES; last = nowT;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
