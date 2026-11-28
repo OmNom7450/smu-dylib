@@ -879,6 +879,25 @@ static uintptr_t SMUConsumableCountAddr(NSString *name) {
     if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
     return res;
 }
+// Уровень усиления в памяти игры: менеджер 0x1003d7444, поиск по имени 0x1006dbc04(mgr, std::string*) -> shared_ptr {obj, ctrl};
+// уровень — int32 по obj+0 (геттер 0x1005e4754). Имена: Powerup_Hammer / _Magneto / _Shield / _StatsMultiplier.
+static uintptr_t SMUPowerupLevelAddr(NSString *name) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+    SMUBig (*look)(void *, void *) = (SMUBig (*)(void *, void *))(0x1006dbc04 + slide);
+    __block uintptr_t res = 0;
+    void (^go)(void) = ^{
+        void *mgr = getMgr(); if (!mgr) return;
+        NSData *d = [name dataUsingEncoding:NSUTF8StringEncoding];
+        char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
+        uint64_t key[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
+        SMUBig r = look(mgr, key);
+        free(mem);
+        if (r.a) res = (uintptr_t)r.a;
+    };
+    if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
+    return res;
+}
 static void SMUStoreCostumeLine(NSString *sid, NSString *line);
 static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allowAdd) {
     SMULog(@"   -> портал: выдача %@ x%ld — начало", name, (long)amount); SMULogFlush();
@@ -1461,6 +1480,41 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             int32_t price = (int32_t)[prices[item] intValue];
             NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
+            if ([item hasPrefix:@"Powerup_"]) {
+                // Улучшение усиления: запрос "Powerup_X_N" = перейти на уровень N. Уровень 1 -> 2 стоит 12500 пузырьков.
+                NSRange us = [item rangeOfString:@"_" options:NSBackwardsSearch];
+                NSString *base = us.location != NSNotFound ? [item substringToIndex:us.location] : item;
+                int32_t target = us.location != NSNotFound ? (int32_t)[[item substringFromIndex:us.location + 1] intValue] : 0;
+                if (target != 2) { SMULog(@"   -> portal BuyItems %@: цена для уровня %d не задана — оставляю как есть", item, target); return SMUPortalResponseRaw(rv); }
+                const int32_t pc = 12500;
+                SMUAddCurrency(YES, 0);
+                int32_t coins = -1; if (gCoinAddr) SMURead(gCoinAddr, &coins, 4);
+                if (coins < pc) {
+                    SMULog(@"   -> portal BuyItems %@ ОТКАЗ: не хватает пузырьков (%d/%d)", item, coins, pc);
+                    NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}];
+                    if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]];
+                    return SMUPortalResponseRaw(e);
+                }
+                uintptr_t la = SMUPowerupLevelAddr(base); int32_t lv = 0;
+                if (!la || !SMURead(la, &lv, 4) || lv < 0 || lv > 100) { SMULog(@"   -> %@: уровень в памяти игры не найден (addr=0x%lx) — не списываю", base, (unsigned long)la); return SMUPortalResponseRaw(rv); }
+                if (lv >= target) { SMULog(@"   -> %@: уже уровень %d — без списания", base, lv); return SMUPortalResponseRaw(rv); }
+                NSString *er = SMUAddCurrency(NO, -pc);
+                *(int32_t *)la = target;
+                int32_t was = coins, want = coins - pc; uintptr_t cad = gCoinAddr;
+                for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        int32_t cur = 0;
+                        if (cad && !er && SMURead(cad, &cur, 4) && cur == was) { *(int32_t *)cad = want; SMULog(@"   -> пузырьки откатились к %d — выставляю %d", cur, want); }
+                        if (SMURead(la, &cur, 4) && cur < target) { *(int32_t *)la = target; SMULog(@"   -> %@ откатился к %d — выставляю %d", base, cur, target); }
+                    });
+                }
+                NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+                if (bp) { bp[base] = @(target); SMUSaveBackup(); }
+                int32_t cash = 0; if (gCoinAddr) SMURead(gCoinAddr - 4, &cash, 4);
+                rv[@"inventory"] = @{@"coins": @(want), @"cash": @(cash), base: @(target)};
+                SMULog(@"   -> portal BuyItems %@: -%d пузырьков (%d -> %d), %@ уровень %d -> %d (%@)", item, pc, coins, want, base, lv, target, er ?: @"ok");
+                return SMUPortalResponseRaw(rv);
+            }
             if (!price) { SMULog(@"   -> portal BuyItems %@: цена неизвестна — оставляю как есть", item); return SMUPortalResponseRaw(rv); }
             SMUAddCurrency(YES, 0);   // находит адрес баланса (если ещё не найден)
             int32_t cash = -1, coins = 0;
