@@ -765,10 +765,12 @@ static BOOL SMUResetDailyChallenges(void) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     SMUBig (*getSp)(void) = (SMUBig (*)(void))(0x10017d4b0 + slide);
     SMUBig sp = getSp();
-    uintptr_t root = (uintptr_t)sp.a, arr = 0;
+    // Менеджер заданий = [root+0x9a0] + 0x278 (0x1003d7390 -> 0x1007b0f38), массив заданий — [менеджер+0x18]
+    uintptr_t root = (uintptr_t)sp.a, arr = 0, x9a0 = 0;
+    if (root && SMURead(root + 0x9a0, &x9a0, 8) && SMUPtrOK(x9a0)) root = x9a0 + 0x278; else root = 0;
     static int dumped = 0; BOOL dump = dumped < 3;
     if (dump) { dumped++; SMULog(@"      задания: root=0x%lx", (unsigned long)root); }
-    if (!root || !SMURead(root + 0x18, &arr, 8) || !arr) { if (dump) SMULog(@"      задания: [root+0x18] не читается"); return NO; }
+    if (!root || !SMURead(root + 0x18, &arr, 8) || !SMUPtrOK(arr)) { if (dump) SMULog(@"      задания: массив заданий не читается (менеджер=0x%lx)", (unsigned long)root); return NO; }
     if (dump) SMULog(@"      задания: массив=0x%lx", (unsigned long)arr);
     uintptr_t objs[3]; int32_t st[3], ty[3], tg[3]; BOOL ok = YES;
     for (int i = 0; i < 3; i++) {
