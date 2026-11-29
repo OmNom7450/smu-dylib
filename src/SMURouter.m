@@ -684,7 +684,7 @@ static void SMUFixTimerPortals(void) {
     static CFAbsoluteTime last = 0, t0 = 0;
     CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
     if (!t0) t0 = nowT;
-    if (nowT - t0 < 60.0 || nowT - last < 15.0) return;   // не трогаем игру, пока она грузится
+    if (nowT - t0 < 25.0 || nowT - last < 10.0) return;   // не трогаем игру, пока она грузится
     last = nowT;
     dispatch_async(dispatch_get_main_queue(), ^{
         intptr_t slide = _dyld_get_image_vmaddr_slide(0);
