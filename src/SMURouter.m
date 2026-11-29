@@ -602,9 +602,14 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
 // Оплата открытия портала: Portal_Standard_00 — 3000 пузырьков (Coins), Portal_Premium_00 — 25 ISO-8 (Cash).
 // Баланс ищем в памяти игры (Cash = адрес Coins - 4); если не нашли — берём из копии Backup.php. Возвращает nil при успехе или причину отказа.
 static NSString *SMUChargePortal(NSString *portal) {
-    BOOL cash = [portal isEqualToString:@"Portal_Premium_00"];
-    if (!cash && ![portal isEqualToString:@"Portal_Standard_00"]) return nil;
-    int32_t cost = cash ? 25 : 3000;
+    static NSDictionary *tbl = nil;
+    if (!tbl) tbl = @{@"Portal_Premium_00": @[@YES, @25], @"Portal_Standard_00": @[@NO, @3000],
+                      @"Portal_Premium_01": @[@YES, @25], @"Portal_Standard_01": @[@NO, @3000],
+                      @"Portal_Vip_Platinum": @[@YES, @130], @"Portal_Vip_Gold": @[@YES, @100], @"Portal_Vip_Silver": @[@YES, @75]};
+    NSArray *pr = tbl[portal];
+    if (!pr) return nil;
+    BOOL cash = [pr[0] boolValue];
+    int32_t cost = (int32_t)[pr[1] intValue];
     SMULoadBackupIfNeeded();
     NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
     if (!gCoinAddr && bp) {
