@@ -1721,6 +1721,86 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(rv);
         }
+        if ([lp hasSuffix:@"/validation/spideyops.php"]) {
+            // Паучьи операции: успех/провал игра решает сама (шанс по формуле SpideyOps_*), в запросе завершения: id операции,
+            // reward_part = 0.25 только при ПРОВАЛЕ (тогда наград не даём), doRush = 1 и minutesRemain при ускорении за ISO-8.
+            // Стоимость ускорения как в игре: max(1, ConversionB * minutes^ConversionE) = 0.12 * мин^0.947.
+            static NSDictionary *opsRewards = nil;
+            if (!opsRewards) opsRewards = [NSJSONSerialization JSONObjectWithData:[kSMUSpideyOpsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            NSString *oid = [NSString stringWithFormat:@"%@", preq[@"id"] ?: @""];
+            BOOL failed = preq[@"reward_part"] != nil && [preq[@"reward_part"] doubleValue] > 0;
+            BOOL rush = [preq[@"doRush"] integerValue] > 0;
+            NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
+            if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
+            SMULoadBackupIfNeeded();
+            SMUAddCurrency(YES, 0);
+            if (rush) {
+                double mins = MAX(0.0, [preq[@"minutesRemain"] doubleValue]);
+                int32_t rc = (int32_t)MAX(1.0, floor(0.12 * pow(mins, 0.947)));
+                int32_t cash = -1; if (gCoinAddr) SMURead(gCoinAddr - 4, &cash, 4);
+                if (cash < rc) {
+                    SMULog(@"   -> portal SpideyOps id=%@ ускорение ОТКАЗ: не хватает ISO-8 (%d/%d)", oid, cash, rc);
+                    NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}];
+                    if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]];
+                    return SMUPortalResponseRaw(e);
+                }
+                NSString *re = SMUAddCurrency(YES, -rc);
+                if (!re && gCoinAddr) {
+                    uintptr_t ca = gCoinAddr - 4; int32_t was = cash, want = cash - rc;
+                    for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                            int32_t cur = 0; if (SMURead(ca, &cur, 4) && cur == was) { *(int32_t *)ca = want; SMULog(@"   -> ISO-8 откатился к %d — выставляю %d", cur, want); }
+                        });
+                    }
+                }
+                SMULog(@"   -> portal SpideyOps id=%@ ускорение: -%d ISO-8 (осталось %.0f мин) (%@)", oid, rc, mins, re ?: @"ok");
+            }
+            NSMutableDictionary *iv = [NSMutableDictionary dictionary];
+            if (failed) {
+                SMULog(@"   -> portal SpideyOps id=%@: ПРОВАЛ — наград нет", oid);
+            } else if (![opsRewards[oid] isKindOfClass:[NSArray class]]) {
+                SMULog(@"   -> portal SpideyOps id=%@: операции нет в GameData — наград нет", oid);
+            } else {
+                for (NSString *rw in opsRewards[oid]) {
+                    NSArray *pr = [rw componentsSeparatedByString:@":"];
+                    if (pr.count != 2) continue;
+                    int32_t n = (int32_t)[pr[1] intValue];
+                    if ([pr[0] isEqualToString:@"coins"]) {
+                        NSString *ce = SMUAddCurrency(NO, n);
+                        if (!ce && gCoinAddr) {
+                            int32_t now = 0; SMURead(gCoinAddr, &now, 4); uintptr_t ca = gCoinAddr; int32_t was = now - n, want = now;
+                            for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
+                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                    int32_t cur = 0; if (SMURead(ca, &cur, 4) && cur == was) { *(int32_t *)ca = want; SMULog(@"   -> пузырьки откатились к %d — выставляю %d", cur, want); }
+                                });
+                            }
+                        }
+                        SMULog(@"   -> portal SpideyOps id=%@: +%d пузырьков (%@)", oid, n, ce ?: @"ok");
+                    } else if ([pr[0] hasPrefix:@"Consumable_"]) {
+                        NSString *item = pr[0]; uintptr_t ca = SMUConsumableCountAddr(item); int32_t c0 = 0;
+                        if (ca && SMURead(ca, &c0, 4) && c0 >= 0 && c0 < 100000) {
+                            *(int32_t *)ca = c0 + n; int32_t was = c0 + n - n, want = c0 + n;
+                            SMULog(@"   -> portal SpideyOps id=%@: %@ %d -> %d", oid, item, c0, c0 + n);
+                            for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
+                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                    int32_t cur = 0; if (SMURead(ca, &cur, 4) && cur == was) { *(int32_t *)ca = want; SMULog(@"   -> %@ откатился к %d — выставляю %d", item, cur, want); }
+                                });
+                            }
+                        } else SMULog(@"   -> portal SpideyOps: %@ счётчик в памяти не найден", item);
+                        NSMutableDictionary *inv = [gSMUBackup[@"Inventory"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Inventory"] : nil;
+                        NSMutableDictionary *cons = [inv[@"Consumables"] isKindOfClass:[NSMutableDictionary class]] ? inv[@"Consumables"] : nil;
+                        if (cons) { cons[item] = @([cons[item] integerValue] + n); SMUSaveBackup(); iv[item] = cons[item]; }
+                    }
+                }
+            }
+            { int32_t lc = 0, lca = 0;
+              if (gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) { iv[@"coins"] = @(lc); iv[@"cash"] = @(lca); }
+              NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+              if (bp && iv[@"coins"]) { bp[@"Coins"] = iv[@"coins"]; bp[@"Cash"] = iv[@"cash"]; SMUSaveBackup(); } }
+            if (iv.count) rv[@"inventory"] = iv;
+            SMULog(@"   -> portal SpideyOps id=%@ завершена (%@) inventory=%@", oid, failed ? @"провал" : @"успех", iv);
+            return SMUPortalResponseRaw(rv);
+        }
         if ([lp containsString:@"/validation/"]) {
             // Остальные методы Validation (завершение уровня и т.п.) — тем же подтверждением {"success":1,"srequestID":[id]}.
             SMULog(@"   -> portal validation %@ -> success:1 (params: %@)", lp.lastPathComponent, preq);
