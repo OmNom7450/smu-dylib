@@ -1378,12 +1378,12 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     // как есть и пишем в лог, что ответила игра, чтобы уточнить на следующем шаге.
     {
         NSDictionary *preq = [lp containsString:@"/api/v"] ? SMUDecodePortalBody(body, query) : nil;
-        // Портал подкрепления (бесплатный, таймерный): пул зависит от лиги — _current_league 0 -> Portal_Timer_00, 1 -> Portal_Timer_01.
+        // Портал подкрепления (бесплатный, таймерный): пул зависит от лиги — _current_league N -> Portal_Timer_NN (0..15).
         // Подменяем имя портала в разобранном запросе до обработчиков (сами обработчики не меняются), валюта не списывается.
         if ([preq[@"portal_name"] isKindOfClass:[NSString class]] && [preq[@"portal_name"] hasPrefix:@"Portal_Timer_"]) {
             SMULoadBackupIfNeeded();
             id bpf = gSMUBackup[@"Profile"]; NSInteger lg = [bpf isKindOfClass:[NSDictionary class]] ? [bpf[@"_current_league"] integerValue] : 0;
-            NSString *tn = lg >= 1 ? @"Portal_Timer_01" : @"Portal_Timer_00";
+            NSString *tn = [NSString stringWithFormat:@"Portal_Timer_%02ld", (long)MAX(0, MIN(lg, 15))];
             NSMutableDictionary *mp = [preq mutableCopy]; mp[@"portal_name"] = tn;
             SMULog(@"   -> портал подкрепления: %@ -> %@ (лига %ld), бесплатно", preq[@"portal_name"], tn, (long)lg);
             preq = mp;
