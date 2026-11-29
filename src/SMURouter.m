@@ -810,11 +810,32 @@ static void SMUSyncBalances(void) {
     if ([bp[@"Coins"] integerValue] != coins) { SMULog(@"   -> синхронизация: Profile.Coins %@ -> %d", bp[@"Coins"], coins); bp[@"Coins"] = @(coins); ch = YES; }
     if (ch) SMUSaveBackup();
 }
+// Сброс дневного лимита золотых врагов. Из разбора (0x10048e2e0..0x10048e32c): при загрузке профиля [profile+0x3e4] = min(Profile.DailyDefeatedYellowEnemies, значение
+// из хранилища по ключу "DailyDefeatedYellowEnemiesCount" за сегодняшнюю дату); профиль = shared_ptr в [root+0x960]. Обнуляем счётчик в памяти.
+static BOOL SMUResetYellowLimit(void) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    SMUBig (*getSp)(void) = (SMUBig (*)(void))(0x10017d4b0 + slide);
+    uintptr_t root = (uintptr_t)getSp().a, prof = 0; int32_t cur = -1;
+    if (!SMUPtrOK(root) || !SMURead(root + 0x960, &prof, 8) || !SMUPtrOK(prof) || !SMURead(prof + 0x3e4, &cur, 4) || cur < 0 || cur > 100000) return NO;
+    uintptr_t a = prof + 0x3e4;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        int32_t c0 = 0; if (SMURead(a, &c0, 4) && c0 != 0) *(int32_t *)a = 0;
+    });
+    for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            int32_t c1 = 0; if (SMURead(a, &c1, 4) && c1 == cur && cur != 0) { *(int32_t *)a = 0; SMULog(@"   -> лимит золотых врагов откатился к %d — обнуляю снова", c1); }
+        });
+    }
+    SMULog(@"   -> лимит золотых врагов сброшен: DailyDefeatedYellowEnemies %d -> 0 (профиль 0x%lx)", cur, (unsigned long)prof);
+    return YES;
+}
 static void SMUDailyResetTick(void) {
     // Сброс при смене суток по UTC (так же считает таймер «Осталось» в игре); при первом запуске новой сборки — сразу.
     static BOOL pending = NO;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     long day = (long)floor([[NSDate date] timeIntervalSince1970] / 86400.0), last = (long)[ud integerForKey:@"smu_dc_day"];
+    { long ly = (long)[ud integerForKey:@"smu_yl_day"];
+      if (ly != day && SMUResetYellowLimit()) { [ud setInteger:day forKey:@"smu_yl_day"]; [ud synchronize]; SMULog(@"   -> золотые враги: сутки %ld (были %ld)", day, ly); } }
     if (last == day) return;
     if (SMUResetDailyChallenges()) { [ud setInteger:day forKey:@"smu_dc_day"]; [ud synchronize]; pending = NO; SMULog(@"   -> задания: сутки %ld (были %ld)", day, last); }
     else if (!pending) { pending = YES; SMULog(@"   -> задания: пора сбросить (сутки %ld, были %ld), но объекты заданий пока не готовы — повторю при следующем запросе", day, last); }
