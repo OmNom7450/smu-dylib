@@ -676,10 +676,11 @@ static void SMUDumpTiers(void) {
 
 static NSString *SMUReadStdString(uintptr_t sp);
 // ---- Портал подкрепления: таймер ----
-// Кнопка портала показывает «00:-1» (недоступна), когда в менеджере таймера нет записи [имя портала] -> время последнего открытия
-// (map по this+0x38; расчёт 0x1003eb280 возвращает -1 без записи или при -1). Менеджер таймера лежит в определении портала по [def+0x28];
-// определение берём по имени из реестра: 0x1003d6d28() -> реестр, 0x10077fac0(реестр+0x68, std::string*) -> shared_ptr {def, ctrl}.
-// Пишем время «давно» родным сеттером 0x1003eaf28(mgr, std::string*, int64) — портал сразу готов (ResetTime 240 мин). Без сканирования кучи.
+// Из разбора загрузчика 0x1006dd1e8 (и краш-репорта): менеджер инвентаря M = 0x1003d7444() хранит два вектора shared_ptr по 16 байт —
+// [M+0xb0,+0xb8) и [M+0xc8,+0xd0). Элемент H: [H] = внутренний объект I (имя: 0x100228d18(I) -> std::string*), [H+0x28] = менеджер таймера
+// (vtable 0x101917458, map по +0x38). Для Portal_Timer_NN: сеттер 0x1003eaf28(mgr, имя, время) и ResetTime = int32 по ([I+0x148])+0xc.
+// Все указатели проверяются перед вызовом (прошлый вариант падал на чужом объекте).
+static BOOL SMUPtrOK(uintptr_t a) { return a > 0x100000000ULL && a < 0x300000000000ULL && (a & 7) == 0; }
 static void SMUFixTimerPortals(void) {
     static CFAbsoluteTime last = 0, t0 = 0;
     CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
@@ -688,36 +689,43 @@ static void SMUFixTimerPortals(void) {
     last = nowT;
     dispatch_async(dispatch_get_main_queue(), ^{
         intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-        void *(*getReg)(void) = (void *(*)(void))(0x1003d6d28 + slide);
-        SMUBig (*find)(void *, void *) = (SMUBig (*)(void *, void *))(0x10077fac0 + slide);
+        void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+        void *(*getName)(void *) = (void *(*)(void *))(0x100228d18 + slide);
         void (*setTs)(void *, void *, int64_t) = (void (*)(void *, void *, int64_t))(0x1003eaf28 + slide);
-        void *reg = getReg();
-        if (!reg) { SMULog(@"   -> таймер портала: реестр определений не найден"); return; }
-        for (NSString *name in @[@"Portal_Timer_00", @"Portal_Timer_01"]) {
-            NSData *d = [name dataUsingEncoding:NSUTF8StringEncoding];
-            char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
-            uint64_t key[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
-            SMUBig r = find((char *)reg + 0x68, key);
-            uintptr_t def = (uintptr_t)r.a, mgr = 0;
-            uint64_t vt0 = 0; uintptr_t mapBegin = 0;
-            // Краш из ips (62ce065d): [def+0x28] у этого объекта — не менеджер таймера, сеттер падал на мусоре. Проверяем vtable менеджера (0x101917458) и map.
-            if (def && SMURead(def + 0x28, &mgr, 8) && mgr && SMURead(mgr, &vt0, 8) && vt0 == 0x101917458ULL + (uint64_t)slide
-                && SMURead(mgr + 0x38, &mapBegin, 8) && mapBegin) {
-                setTs((void *)mgr, key, (int64_t)time(NULL) - 86400);
-                // ResetTime = 0: путь как в 0x1003eb280 — def2=[mgr+8], obj=[def2], timerDef=[obj+0x148], ResetTime — int32 по timerDef+0xc
-                { uintptr_t d2 = 0, ob = 0, td = 0; int32_t rt = -1;
-                  if (SMURead(mgr + 8, &d2, 8) && d2 && SMURead(d2, &ob, 8) && ob && SMURead(ob + 0x148, &td, 8) && td && SMURead(td + 0xc, &rt, 4)) {
-                      if (rt > 0 && rt < 100000) { *(int32_t *)(td + 0xc) = 0; SMULog(@"   -> %@: ResetTime %d -> 0", name, rt); SMULogFlush(); }
-                  } else SMULog(@"   -> %@: ResetTime не найден (def2=0x%lx obj=0x%lx td=0x%lx)", name, (unsigned long)d2, (unsigned long)ob, (unsigned long)td);
+        uint64_t vt = 0x101917458ULL + (uint64_t)slide;
+        static NSMutableSet *logged; if (!logged) logged = [NSMutableSet set];
+        uintptr_t M = (uintptr_t)getMgr();
+        if (!SMUPtrOK(M)) return;
+        int seen = 0;
+        for (int vi = 0; vi < 2; vi++) {
+            uintptr_t b = 0, e = 0;
+            if (!SMURead(M + (vi ? 0xc8 : 0xb0), &b, 8) || !SMURead(M + (vi ? 0xd0 : 0xb8), &e, 8) || !SMUPtrOK(b) || e < b || e - b > 16 * 4096) continue;
+            for (uintptr_t el = b; el < e; el += 16) {
+                uintptr_t H = 0, I = 0;
+                if (!SMURead(el, &H, 8) || !SMUPtrOK(H) || !SMURead(H, &I, 8) || !SMUPtrOK(I)) continue;
+                uint64_t ivt = 0; if (!SMURead(I, &ivt, 8) || ivt < 0x100000000ULL) continue;
+                void *nm = getName((void *)I);
+                if (!SMUPtrOK((uintptr_t)nm)) continue;
+                NSString *name = SMUReadStdString((uintptr_t)nm);
+                if (![name hasPrefix:@"Portal_Timer_"]) continue;
+                seen++;
+                uintptr_t tm = 0; uint64_t tvt = 0;
+                if (!SMURead(H + 0x28, &tm, 8) || !SMUPtrOK(tm) || !SMURead(tm, &tvt, 8) || tvt != vt) {
+                    NSString *k = [name stringByAppendingString:@"/nomgr"];
+                    if (![logged containsObject:k]) { [logged addObject:k]; SMULog(@"   -> таймер портала %@: у H=0x%lx нет менеджера таймера (поле=0x%lx) — пропуск", name, (unsigned long)H, (unsigned long)tm); SMULogFlush(); }
+                    continue;
                 }
-                static NSMutableSet *logged; if (!logged) logged = [NSMutableSet set];
-                if (![logged containsObject:name]) { [logged addObject:name]; SMULog(@"   -> таймер портала %@: время последнего открытия сброшено (def=0x%lx mgr=0x%lx)", name, (unsigned long)def, (unsigned long)mgr); SMULogFlush(); }
-            } else {
-                static NSMutableSet *lg2; if (!lg2) lg2 = [NSMutableSet set];
-                if (![lg2 containsObject:name]) { [lg2 addObject:name]; SMULog(@"   -> таймер портала %@: def=0x%lx менеджер таймера=0x%lx vtable=0x%llx — это не менеджер, пропускаю", name, (unsigned long)def, (unsigned long)mgr, (unsigned long long)vt0); SMULogFlush(); }
+                uintptr_t mapB = 0; if (!SMURead(tm + 0x38, &mapB, 8) || !SMUPtrOK(mapB)) continue;
+                setTs((void *)tm, nm, (int64_t)time(NULL) - 86400);
+                uintptr_t h2 = 0, o2 = 0, td = 0; int32_t rt = -1;
+                if (SMURead(tm + 8, &h2, 8) && SMUPtrOK(h2) && SMURead(h2, &o2, 8) && SMUPtrOK(o2) && SMURead(o2 + 0x148, &td, 8) && SMUPtrOK(td) && SMURead(td + 0xc, &rt, 4) && rt > 0 && rt < 100000) {
+                    *(int32_t *)(td + 0xc) = 0;
+                    SMULog(@"   -> %@: ResetTime %d -> 0", name, rt); SMULogFlush();
+                }
+                if (![logged containsObject:name]) { [logged addObject:name]; SMULog(@"   -> таймер портала %@: время последнего открытия сброшено (H=0x%lx mgr=0x%lx)", name, (unsigned long)H, (unsigned long)tm); SMULogFlush(); }
             }
-            free(mem);
         }
+        if (!seen && ![logged containsObject:@"/none"]) { [logged addObject:@"/none"]; SMULog(@"   -> таймер портала: Portal_Timer_* в векторах менеджера инвентаря не найдены"); SMULogFlush(); }
     });
 }
 
