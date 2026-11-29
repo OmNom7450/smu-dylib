@@ -708,7 +708,7 @@ static void SMUFixTimerPortals(void) {
                 SMULogFlush();
             }
         }
-        int seen = 0;
+        int seen = 0, vipSeen = 0;
         for (int vi = 0; vi < 2; vi++) {
             uintptr_t b = 0, e = 0;
             if (!SMURead(M + (vi ? 0xc8 : 0xb0), &b, 8) || !SMURead(M + (vi ? 0xd0 : 0xb8), &e, 8) || !SMUPtrOK(b) || e < b || e - b > 16 * 4096) continue;
@@ -719,6 +719,17 @@ static void SMUFixTimerPortals(void) {
                 void *nm = getName((void *)I);
                 if (!SMUPtrOK((uintptr_t)nm)) continue;
                 NSString *name = SMUReadStdString((uintptr_t)nm);
+                if ([name hasPrefix:@"Portal_Vip"]) {
+                    // VIP-порталы: экран (0x100798xxx) блокирует кнопку, если у определения стоит флаг «только платящим» (байт I+0xc8, геттер 0x10018a638)
+                    // и пользователь не платящий (is_pau == 0, см. 0x10039e0c0). Снимаем флаг у самих определений VIP-порталов.
+                    uint8_t fl = 0;
+                    if (SMURead(I + 0xc8, &fl, 1) && fl != 0) {
+                        *(uint8_t *)(I + 0xc8) = 0;
+                        SMULog(@"   -> VIP-портал %@ (I=0x%lx): флаг «только платящим» [+0xc8] %u -> 0 — разблокирован", name, (unsigned long)I, fl); SMULogFlush();
+                    }
+                    vipSeen++;
+                    continue;
+                }
                 if (![name hasPrefix:@"Portal_Timer_"]) continue;
                 seen++;
                 uintptr_t tm = 0; uint64_t tvt = 0;
@@ -737,6 +748,7 @@ static void SMUFixTimerPortals(void) {
                 if (![logged containsObject:name]) { [logged addObject:name]; SMULog(@"   -> таймер портала %@: время последнего открытия сброшено (H=0x%lx mgr=0x%lx)", name, (unsigned long)H, (unsigned long)tm); SMULogFlush(); }
             }
         }
+        if (!vipSeen && ![logged containsObject:@"/novip"]) { [logged addObject:@"/novip"]; SMULog(@"   -> VIP-порталы (Portal_Vip*) в векторах менеджера инвентаря не найдены"); SMULogFlush(); }
         if (!seen && ![logged containsObject:@"/none"]) { [logged addObject:@"/none"]; SMULog(@"   -> таймер портала: Portal_Timer_* в векторах менеджера инвентаря не найдены"); SMULogFlush(); }
     });
 }
