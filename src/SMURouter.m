@@ -701,6 +701,24 @@ static void SMUFixTimerPortals(void) {
         static NSMutableSet *logged; if (!logged) logged = [NSMutableSet set];
         uintptr_t M = (uintptr_t)getMgr();
         if (!SMUPtrOK(M)) return;
+        { // Серверные часы игры (нужны Паучьим операциям): объект C = [root+0x268], +0x58 «синхронизированы», +0x60 серверное время (мс),
+          // +0x68 локальный тик, +0x70 текущее серверное время (мс). Остаток операции = конец - [C+0x70]/1000, а при +0x58 == 0 остаток равен 0
+          // и операция завершается сразу. Если синхронизации не было — ставим время вручную и дальше обновляем +0x70 сами.
+            typedef struct { uint64_t a, b, c; } SMUCBig;
+            SMUCBig (*getSp)(void) = (SMUCBig (*)(void))(0x10017d4b0 + slide);
+            uintptr_t root = (uintptr_t)getSp().a, C = 0; uint8_t sy = 9; uint64_t t60 = 0, t68 = 0, t70 = 0;
+            static BOOL ours = NO; static int dg = 0;
+            if (SMUPtrOK(root) && SMURead(root + 0x268, &C, 8) && SMUPtrOK(C) && SMURead(C + 0x58, &sy, 1) && SMURead(C + 0x60, &t60, 8) && SMURead(C + 0x68, &t68, 8) && SMURead(C + 0x70, &t70, 8)) {
+                uint64_t nowms = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
+                if (dg++ < 4) { SMULog(@"   -> часы игры: C=0x%lx synced=%u t60=%llu t68=%llu t70=%llu (сейчас %llu мс)", (unsigned long)C, sy, t60, t68, t70, nowms); SMULogFlush(); }
+                if (sy == 0 || ours) {
+                    uint64_t (*tick)(void) = (uint64_t (*)(void))(0x10039f1c0 + slide);
+                    if (!ours) { *(uint64_t *)(C + 0x60) = nowms; *(uint64_t *)(C + 0x68) = tick(); }
+                    *(uint64_t *)(C + 0x70) = nowms; *(uint8_t *)(C + 0x58) = 1;
+                    if (!ours) { ours = YES; SMULog(@"   -> серверные часы игры были не синхронизированы — выставил текущее время (%llu мс)", nowms); SMULogFlush(); }
+                }
+            }
+        }
         // Вкладка «Специальный» (список строит 0x10079d618) пропускает Portal_Timer_*, пока [profile+0x200] == -1 (геттер 0x100389838).
         // Профиль: getSp().a = 0x10017d4b0, shared_ptr в [root+0x960]. Ставим «время последнего открытия» = давно, и портал попадает в список.
         {
