@@ -696,6 +696,18 @@ static void SMUFixTimerPortals(void) {
         static NSMutableSet *logged; if (!logged) logged = [NSMutableSet set];
         uintptr_t M = (uintptr_t)getMgr();
         if (!SMUPtrOK(M)) return;
+        // Вкладка «Специальный» (список строит 0x10079d618) пропускает Portal_Timer_*, пока [profile+0x200] == -1 (геттер 0x100389838).
+        // Профиль: getSp().a = 0x10017d4b0, shared_ptr в [root+0x960]. Ставим «время последнего открытия» = давно, и портал попадает в список.
+        {
+            typedef struct { uint64_t a, b, c; } SMUTBig;
+            SMUTBig (*getSp)(void) = (SMUTBig (*)(void))(0x10017d4b0 + slide);
+            uintptr_t root = (uintptr_t)getSp().a, prof = 0; int64_t tsv = 0;
+            if (SMUPtrOK(root) && SMURead(root + 0x960, &prof, 8) && SMUPtrOK(prof) && SMURead(prof + 0x200, &tsv, 8) && tsv == -1) {
+                *(int64_t *)(prof + 0x200) = (int64_t)time(NULL) - 86400;
+                SMULog(@"   -> профиль 0x%lx: [+0x200] (время таймерного портала) -1 -> сутки назад — портал подкрепления появится во вкладке «Специальный»", (unsigned long)prof);
+                SMULogFlush();
+            }
+        }
         int seen = 0;
         for (int vi = 0; vi < 2; vi++) {
             uintptr_t b = 0, e = 0;
