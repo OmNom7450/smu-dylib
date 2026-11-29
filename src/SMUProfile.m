@@ -85,6 +85,10 @@
         m[@"inventory"] = [_inventory copy];
         // VIP-порталы открываются по тратам игрока: всегда отдаём total_spent = 1.99 и total_transactions = 1.
         m[@"total_spent"] = @1.99; m[@"total_transactions"] = @1;
+        { // Активная Паучья операция (ключ "_spideyOps" разбирает игра: Id, timeStart, timeEnd, Reward, index); хранится в настройках между запусками.
+            id ops = [[NSUserDefaults standardUserDefaults] objectForKey:@"smu_ops_state"];
+            if ([ops isKindOfClass:[NSDictionary class]] && [ops[@"Id"] integerValue] > 0) m[@"_spideyOps"] = ops;
+        }
         NSMutableArray *mail = [NSMutableArray array];
         BOOL changed = NO;
         NSArray *all = [_start[@"_mail"] isKindOfClass:[NSArray class]] ? _start[@"_mail"] : @[];

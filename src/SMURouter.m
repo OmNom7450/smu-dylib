@@ -1749,6 +1749,24 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(rv);
         }
+        if ([lp hasSuffix:@"/validation/spideyopsstart.php"]) {
+            // Старт операции: запоминаем её в документе профиля (_spideyOps), чтобы игра помнила активную операцию и таймер.
+            static NSDictionary *opsTimes = nil, *opsRew = nil;
+            if (!opsTimes) opsTimes = [NSJSONSerialization JSONObjectWithData:[kSMUSpideyOpsTimesJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            if (!opsRew) opsRew = [NSJSONSerialization JSONObjectWithData:[kSMUSpideyOpsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            NSString *oid = [NSString stringWithFormat:@"%@", preq[@"id"] ?: @""];
+            long mins = [opsTimes[oid] longValue];
+            long nowS = (long)[[NSDate date] timeIntervalSince1970];
+            if (mins > 0) {
+                NSDictionary *st = @{@"Id": @([oid integerValue]), @"timeStart": @(nowS), @"timeEnd": @(nowS + mins * 60),
+                                     @"Reward": opsRew[oid] ?: @[], @"index": @(-1)};
+                [[NSUserDefaults standardUserDefaults] setObject:st forKey:@"smu_ops_state"]; [[NSUserDefaults standardUserDefaults] synchronize];
+                SMULog(@"   -> portal SpideyOpsStart id=%@: %ld мин, конец через %ld с — записано в _spideyOps", oid, mins, mins * 60);
+            } else SMULog(@"   -> portal SpideyOpsStart id=%@: длительность неизвестна", oid);
+            NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
+            if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
+            return SMUPortalResponseRaw(rv);
+        }
         if ([lp hasSuffix:@"/validation/spideyops.php"]) {
             // Паучьи операции: успех/провал игра решает сама (шанс по формуле SpideyOps_*), в запросе завершения: id операции,
             // reward_part = 0.25 только при ПРОВАЛЕ (тогда наград не даём), doRush = 1 и minutesRemain при ускорении за ISO-8.
@@ -1762,6 +1780,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             SMULoadBackupIfNeeded();
             SMUAddCurrency(YES, 0);
+            [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"smu_ops_state"]; [[NSUserDefaults standardUserDefaults] synchronize];
             if (rush) {
                 double mins = MAX(0.0, [preq[@"minutesRemain"] doubleValue]);
                 int32_t rc = (int32_t)MAX(1.0, floor(0.12 * pow(mins, 0.947)));
