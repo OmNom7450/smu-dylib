@@ -837,8 +837,9 @@ static void SMUDailyResetTick(void) {
     static BOOL pending = NO;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     long day = (long)floor([[NSDate date] timeIntervalSince1970] / 86400.0), last = (long)[ud integerForKey:@"smu_dc_day"];
-    { long ly = (long)[ud integerForKey:@"smu_yl_day"];
-      if (ly != day && SMUResetYellowLimit()) { [ud setInteger:day forKey:@"smu_yl_day"]; [ud synchronize]; SMULog(@"   -> золотые враги: сутки %ld (были %ld)", day, ly); } }
+    { long ly = (long)[ud integerForKey:@"smu_yl2_day"];
+      static BOOL ylNote = NO; if (ly == day && !ylNote) { ylNote = YES; SMULog(@"   -> золотые враги: сегодня (сутки %ld) лимит уже сбрасывался", day); }
+      if (ly != day && SMUResetYellowLimit()) { [ud setInteger:day forKey:@"smu_yl2_day"]; [ud synchronize]; SMULog(@"   -> золотые враги: сутки %ld (были %ld)", day, ly); } }
     if (last == day) return;
     if (SMUResetDailyChallenges()) { [ud setInteger:day forKey:@"smu_dc_day"]; [ud synchronize]; pending = NO; SMULog(@"   -> задания: сутки %ld (были %ld)", day, last); }
     else if (!pending) { pending = YES; SMULog(@"   -> задания: пора сбросить (сутки %ld, были %ld), но объекты заданий пока не готовы — повторю при следующем запросе", day, last); }
