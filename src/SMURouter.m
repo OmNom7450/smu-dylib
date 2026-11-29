@@ -701,6 +701,12 @@ static void SMUFixTimerPortals(void) {
             uintptr_t def = (uintptr_t)r.a, mgr = 0;
             if (def && SMURead(def + 0x28, &mgr, 8) && mgr) {
                 setTs((void *)mgr, key, (int64_t)time(NULL) - 86400);
+                // ResetTime = 0: путь как в 0x1003eb280 — def2=[mgr+8], obj=[def2], timerDef=[obj+0x148], ResetTime — int32 по timerDef+0xc
+                { uintptr_t d2 = 0, ob = 0, td = 0; int32_t rt = -1;
+                  if (SMURead(mgr + 8, &d2, 8) && d2 && SMURead(d2, &ob, 8) && ob && SMURead(ob + 0x148, &td, 8) && td && SMURead(td + 0xc, &rt, 4)) {
+                      if (rt > 0 && rt < 100000) { *(int32_t *)(td + 0xc) = 0; SMULog(@"   -> %@: ResetTime %d -> 0", name, rt); SMULogFlush(); }
+                  } else SMULog(@"   -> %@: ResetTime не найден (def2=0x%lx obj=0x%lx td=0x%lx)", name, (unsigned long)d2, (unsigned long)ob, (unsigned long)td);
+                }
                 static NSMutableSet *logged; if (!logged) logged = [NSMutableSet set];
                 if (![logged containsObject:name]) { [logged addObject:name]; SMULog(@"   -> таймер портала %@: время последнего открытия сброшено (def=0x%lx mgr=0x%lx)", name, (unsigned long)def, (unsigned long)mgr); SMULogFlush(); }
             } else {
