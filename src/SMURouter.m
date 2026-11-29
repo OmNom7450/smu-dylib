@@ -816,7 +816,10 @@ static BOOL SMUResetYellowLimit(void) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     SMUBig (*getSp)(void) = (SMUBig (*)(void))(0x10017d4b0 + slide);
     uintptr_t root = (uintptr_t)getSp().a, prof = 0; int32_t cur = -1;
-    if (!SMUPtrOK(root) || !SMURead(root + 0x960, &prof, 8) || !SMUPtrOK(prof) || !SMURead(prof + 0x3e4, &cur, 4) || cur < 0 || cur > 100000) return NO;
+    // Загрузчик 0x10048ddc0 вызывается с this = [root+0x530] (0x100492214 -> 0x1005961f4), а не с профилем из [root+0x960].
+    BOOL okp = SMUPtrOK(root) && SMURead(root + 0x530, &prof, 8) && SMUPtrOK(prof) && SMURead(prof + 0x3e4, &cur, 4) && cur >= 0 && cur <= 100000;
+    static int diag = 0;
+    if (!okp) { if (diag++ < 3) { SMULog(@"   -> лимит золотых врагов: объект не готов (root=0x%lx [root+0x530]=0x%lx счётчик=%d)", (unsigned long)root, (unsigned long)prof, cur); SMULogFlush(); } return NO; }
     uintptr_t a = prof + 0x3e4;
     dispatch_async(dispatch_get_main_queue(), ^{
         int32_t c0 = 0; if (SMURead(a, &c0, 4) && c0 != 0) *(int32_t *)a = 0;
@@ -826,7 +829,7 @@ static BOOL SMUResetYellowLimit(void) {
             int32_t c1 = 0; if (SMURead(a, &c1, 4) && c1 == cur && cur != 0) { *(int32_t *)a = 0; SMULog(@"   -> лимит золотых врагов откатился к %d — обнуляю снова", c1); }
         });
     }
-    SMULog(@"   -> лимит золотых врагов сброшен: DailyDefeatedYellowEnemies %d -> 0 (профиль 0x%lx)", cur, (unsigned long)prof);
+    SMULog(@"   -> лимит золотых врагов сброшен: DailyDefeatedYellowEnemies %d -> 0 (объект 0x%lx)", cur, (unsigned long)prof);
     return YES;
 }
 static void SMUDailyResetTick(void) {
