@@ -699,7 +699,10 @@ static void SMUFixTimerPortals(void) {
             uint64_t key[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
             SMUBig r = find((char *)reg + 0x68, key);
             uintptr_t def = (uintptr_t)r.a, mgr = 0;
-            if (def && SMURead(def + 0x28, &mgr, 8) && mgr) {
+            uint64_t vt0 = 0; uintptr_t mapBegin = 0;
+            // Краш из ips (62ce065d): [def+0x28] у этого объекта — не менеджер таймера, сеттер падал на мусоре. Проверяем vtable менеджера (0x101917458) и map.
+            if (def && SMURead(def + 0x28, &mgr, 8) && mgr && SMURead(mgr, &vt0, 8) && vt0 == 0x101917458ULL + (uint64_t)slide
+                && SMURead(mgr + 0x38, &mapBegin, 8) && mapBegin) {
                 setTs((void *)mgr, key, (int64_t)time(NULL) - 86400);
                 // ResetTime = 0: путь как в 0x1003eb280 — def2=[mgr+8], obj=[def2], timerDef=[obj+0x148], ResetTime — int32 по timerDef+0xc
                 { uintptr_t d2 = 0, ob = 0, td = 0; int32_t rt = -1;
@@ -711,7 +714,7 @@ static void SMUFixTimerPortals(void) {
                 if (![logged containsObject:name]) { [logged addObject:name]; SMULog(@"   -> таймер портала %@: время последнего открытия сброшено (def=0x%lx mgr=0x%lx)", name, (unsigned long)def, (unsigned long)mgr); SMULogFlush(); }
             } else {
                 static NSMutableSet *lg2; if (!lg2) lg2 = [NSMutableSet set];
-                if (![lg2 containsObject:name]) { [lg2 addObject:name]; SMULog(@"   -> таймер портала %@: def=0x%lx менеджер таймера=0x%lx — не найден", name, (unsigned long)def, (unsigned long)mgr); SMULogFlush(); }
+                if (![lg2 containsObject:name]) { [lg2 addObject:name]; SMULog(@"   -> таймер портала %@: def=0x%lx менеджер таймера=0x%lx vtable=0x%llx — это не менеджер, пропускаю", name, (unsigned long)def, (unsigned long)mgr, (unsigned long long)vt0); SMULogFlush(); }
             }
             free(mem);
         }
