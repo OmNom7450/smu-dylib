@@ -676,62 +676,39 @@ static void SMUDumpTiers(void) {
 
 static NSString *SMUReadStdString(uintptr_t sp);
 // ---- Портал подкрепления: таймер ----
-// Из разбора: кнопка портала показывает «00:-1» (недоступна), когда в менеджере таймера (vtable 0x101917458, 0x50 байт) нет записи
-// [имя портала] -> время последнего открытия (map по this+0x38, функция расчёта 0x1003eb280 возвращает -1 без записи или при -1).
-// Записываем время «давно» через родной сеттер 0x1003eaf28(mgr, std::string*, int64) — портал сразу готов (ResetTime = 240 мин).
-// Менеджеры ищем по vtable в куче; имя берём через 0x1001b1cb4([mgr+8]) -> 0x100228d18.
+// Кнопка портала показывает «00:-1» (недоступна), когда в менеджере таймера нет записи [имя портала] -> время последнего открытия
+// (map по this+0x38; расчёт 0x1003eb280 возвращает -1 без записи или при -1). Менеджер таймера лежит в определении портала по [def+0x28];
+// определение берём по имени из реестра: 0x1003d6d28() -> реестр, 0x10077fac0(реестр+0x68, std::string*) -> shared_ptr {def, ctrl}.
+// Пишем время «давно» родным сеттером 0x1003eaf28(mgr, std::string*, int64) — портал сразу готов (ResetTime 240 мин). Без сканирования кучи.
 static void SMUFixTimerPortals(void) {
-    static BOOL busy = NO; static CFAbsoluteTime last = 0; static double gap = 20.0;
+    static CFAbsoluteTime last = 0, t0 = 0;
     CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
-    // Не трогаем игру, пока она грузится: первый запуск — через 90 с после первого запроса (вылет при старте из лога 8d47f371).
-    static CFAbsoluteTime t0 = 0; if (!t0) t0 = nowT;
-    if (nowT - t0 < 90.0) return;
-    if (busy || nowT - last < gap) return;
-    busy = YES; last = nowT;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    if (!t0) t0 = nowT;
+    if (nowT - t0 < 60.0 || nowT - last < 15.0) return;   // не трогаем игру, пока она грузится
+    last = nowT;
+    dispatch_async(dispatch_get_main_queue(), ^{
         intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-        uint64_t vt = 0x101917458ULL + (uint64_t)slide;
-        NSMutableArray *hits = [NSMutableArray array];
-        vm_address_t addr = 0;
-        while (hits.count < 16) {
-            vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
-            if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
-            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
-                size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk + 16);
-                for (size_t off = 0; off < size; off += chunk) {
-                    size_t n = MIN(chunk + 16, (size_t)size - off); vm_size_t got = 0;
-                    if (vm_read_overwrite(mach_task_self(), addr + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
-                    for (size_t i = 0; i + 8 <= got && i < chunk; i += 8)
-                        if (*(const uint64_t *)(buf + i) == vt) [hits addObject:@((unsigned long long)(addr + off + i))];
-                }
-                free(buf);
+        void *(*getReg)(void) = (void *(*)(void))(0x1003d6d28 + slide);
+        SMUBig (*find)(void *, void *) = (SMUBig (*)(void *, void *))(0x10077fac0 + slide);
+        void (*setTs)(void *, void *, int64_t) = (void (*)(void *, void *, int64_t))(0x1003eaf28 + slide);
+        void *reg = getReg();
+        if (!reg) { SMULog(@"   -> таймер портала: реестр определений не найден"); return; }
+        for (NSString *name in @[@"Portal_Timer_00", @"Portal_Timer_01"]) {
+            NSData *d = [name dataUsingEncoding:NSUTF8StringEncoding];
+            char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
+            uint64_t key[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
+            SMUBig r = find((char *)reg + 0x68, key);
+            uintptr_t def = (uintptr_t)r.a, mgr = 0;
+            if (def && SMURead(def + 0x28, &mgr, 8) && mgr) {
+                setTs((void *)mgr, key, (int64_t)time(NULL) - 86400);
+                static NSMutableSet *logged; if (!logged) logged = [NSMutableSet set];
+                if (![logged containsObject:name]) { [logged addObject:name]; SMULog(@"   -> таймер портала %@: время последнего открытия сброшено (def=0x%lx mgr=0x%lx)", name, (unsigned long)def, (unsigned long)mgr); SMULogFlush(); }
+            } else {
+                static NSMutableSet *lg2; if (!lg2) lg2 = [NSMutableSet set];
+                if (![lg2 containsObject:name]) { [lg2 addObject:name]; SMULog(@"   -> таймер портала %@: def=0x%lx менеджер таймера=0x%lx — не найден", name, (unsigned long)def, (unsigned long)mgr); SMULogFlush(); }
             }
-            addr += size;
+            free(mem);
         }
-        NSArray *found = [hits copy];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            int fixed = 0;
-            for (NSNumber *h in found) {
-                uintptr_t m = (uintptr_t)h.unsignedLongLongValue; uintptr_t def = 0, mapEnd = 0;
-                if (!SMURead(m + 8, &def, 8) || !def || !SMURead(m + 0x38, &mapEnd, 8) || !mapEnd) continue;
-                // 0x1001b1cb4(def) -> sret shared_ptr {obj, ctrl}; 0x100228d18(obj) -> std::string*
-                SMUBig (*getObj)(void *) = (SMUBig (*)(void *))(0x1001b1cb4 + slide);
-                void *(*getName)(void *) = (void *(*)(void *))(0x100228d18 + slide);
-                void (*setTs)(void *, void *, int64_t) = (void (*)(void *, void *, int64_t))(0x1003eaf28 + slide);
-                SMUBig r = getObj((void *)def);
-                if (!r.a) continue;
-                void *nm = getName((void *)(uintptr_t)r.a);
-                NSString *name = nm ? SMUReadStdString((uintptr_t)nm) : nil;
-                if (![name hasPrefix:@"Portal_Timer_"]) continue;
-                setTs((void *)m, nm, (int64_t)time(NULL) - 86400);
-                fixed++;
-                SMULog(@"   -> таймер портала %@ (менеджер 0x%lx): время последнего открытия сброшено — портал доступен", name, (unsigned long)m);
-            }
-            if (fixed == 0) SMULog(@"   -> таймер портала: менеджеров найдено %lu, подходящих нет", (unsigned long)found.count);
-            gap = fixed ? 300.0 : 20.0;
-            SMULogFlush();
-            busy = NO;
-        });
     });
 }
 
