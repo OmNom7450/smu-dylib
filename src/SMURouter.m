@@ -752,7 +752,8 @@ static void SMUFixServerClock(void) {
     static CFAbsoluteTime last = 0, t0 = 0;
     CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
     if (!t0) t0 = nowT;
-    if (nowT - t0 < 4.0 || nowT - last < 2.0) return;
+    // без начальной задержки: список наград за вход игра разбирает по серверным часам сразу после GetGameData, часы должны быть выставлены раньше
+    if (nowT - last < 0.5) return;
     last = nowT;
     dispatch_async(dispatch_get_main_queue(), ^{
         intptr_t slide = _dyld_get_image_vmaddr_slide(0);
