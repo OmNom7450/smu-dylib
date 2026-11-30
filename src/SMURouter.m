@@ -1643,6 +1643,20 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         if (pf) {
             SMULog(@"   -> portal %@ -> %@", lp.lastPathComponent, pf);
             SMUResponse *r = SMUFileResponse(pf);
+            if (r && [pf isEqualToString:@"special_missions.json"]) {
+                // Порталы вкладки Special: если рядом лежит smu_server/special_portals.json (файл SpecialPortals.json: {"Special":[...]}),
+                // добавляем его в GameData ответа как Portals.Special — игра получает все порталы из файла.
+                NSData *sp = SMULoadResource(@"special_portals.json");
+                id base = [NSJSONSerialization JSONObjectWithData:r.body options:NSJSONReadingMutableContainers error:nil];
+                id spj = sp ? [NSJSONSerialization JSONObjectWithData:sp options:0 error:nil] : nil;
+                id list = [spj isKindOfClass:[NSDictionary class]] ? spj[@"Special"] : spj;
+                if ([base isKindOfClass:[NSMutableDictionary class]] && [list isKindOfClass:[NSArray class]]) {
+                    NSMutableDictionary *pt = [base[@"Portals"] isKindOfClass:[NSMutableDictionary class]] ? base[@"Portals"] : [NSMutableDictionary dictionary];
+                    pt[@"Special"] = list; base[@"Portals"] = pt;
+                    NSData *out = [NSJSONSerialization dataWithJSONObject:base options:0 error:nil];
+                    if (out) { SMULog(@"   -> GetGameData: добавлено порталов Special: %lu (ответ %lu байт)", (unsigned long)[list count], (unsigned long)out.length); r.body = out; }
+                } else if (!sp) SMULog(@"   -> GetGameData: special_portals.json не найден в smu_server — порталы Special не добавлены");
+            }
             if (r) return r;
         }
         if ([lp containsString:@"/updateprofile/"] && [lp hasSuffix:@"inventory.php"]) {
