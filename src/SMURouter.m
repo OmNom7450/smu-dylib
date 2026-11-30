@@ -1704,6 +1704,11 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         id fullGD = gdd ? [NSJSONSerialization JSONObjectWithData:gdd options:NSJSONReadingMutableContainers error:nil] : nil;
                         BOOL full = [fullGD isKindOfClass:[NSMutableDictionary class]];
                         NSMutableDictionary *secs = full ? (NSMutableDictionary *)fullGD : [NSMutableDictionary dictionary];
+                        if (!full) {
+                            // Неполный "sections" ломает справочники игры (панель зависает на «ЗАГРУЗКА...») — не отдаём его вовсе.
+                            SMULog(@"   -> GetGameData: GameData.json не найден в smu_server — положите туда полный GameData.json, иначе награды за вход не появятся");
+                            return r;
+                        }
                         if (loginYears) secs[@"LoginReward"] = loginYears;
                         if (full && [list isKindOfClass:[NSArray class]]) {
                             NSMutableDictionary *pt2 = [secs[@"Portals"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"Portals"] : [NSMutableDictionary dictionary];
