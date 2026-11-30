@@ -1657,6 +1657,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             SMULog(@"   -> portal %@ -> %@", lp.lastPathComponent, pf);
             SMUResponse *r = SMUFileResponse(pf);
             if (r && [pf isEqualToString:@"special_missions.json"]) {
+                NSArray *loginYears = nil;
                 // Награды за вход: игра берёт из GameData.LoginReward запись с Year/Month == текущей (gmtime) и без неё пишет «нет наград».
                 // Строим записи для текущего и следующего года из DailyBonus.json (в феврале невисокосного года лишний 29-й день отбрасываем).
                 id bb = [NSJSONSerialization JSONObjectWithData:r.body options:NSJSONReadingMutableContainers error:nil];
@@ -1678,7 +1679,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         }
                         [years addObject:@{@"Year": @(Y), @"Monthes": ms}];
                     }
-                    bb[@"LoginReward"] = years;
+                    bb[@"LoginReward"] = years; loginYears = years;
                     NSData *o2 = [NSJSONSerialization dataWithJSONObject:bb options:0 error:nil];
                     if (o2) { r.body = o2; SMULog(@"   -> GetGameData: LoginReward для %ld-%ld годов (по DailyBonus.json)", (long)(yy - 1), (long)(yy + 1)); }
                 }
@@ -1694,6 +1695,25 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                     NSData *out = [NSJSONSerialization dataWithJSONObject:base options:0 error:nil];
                     if (out) { SMULog(@"   -> GetGameData: добавлено порталов Special: %lu (ответ %lu байт)", (unsigned long)[list count], (unsigned long)out.length); r.body = out; }
                 } else if (!sp) SMULog(@"   -> GetGameData: special_portals.json не найден в smu_server — порталы Special не добавлены");
+                // Игра разбирает ответ GetGameData из ключа "sections" (корневые ключи она не читает) — дублируем данные туда.
+                // Если рядом лежит полный GameData.json, отдаём его целиком (с нашими LoginReward/Special), иначе — только LoginReward.
+                {
+                    id root2 = [NSJSONSerialization JSONObjectWithData:r.body options:NSJSONReadingMutableContainers error:nil];
+                    if ([root2 isKindOfClass:[NSMutableDictionary class]]) {
+                        NSData *gdd = SMULoadResource(@"GameData.json");
+                        id fullGD = gdd ? [NSJSONSerialization JSONObjectWithData:gdd options:NSJSONReadingMutableContainers error:nil] : nil;
+                        BOOL full = [fullGD isKindOfClass:[NSMutableDictionary class]];
+                        NSMutableDictionary *secs = full ? (NSMutableDictionary *)fullGD : [NSMutableDictionary dictionary];
+                        if (loginYears) secs[@"LoginReward"] = loginYears;
+                        if (full && [list isKindOfClass:[NSArray class]]) {
+                            NSMutableDictionary *pt2 = [secs[@"Portals"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"Portals"] : [NSMutableDictionary dictionary];
+                            pt2[@"Special"] = list; secs[@"Portals"] = pt2;
+                        }
+                        root2[@"sections"] = secs;
+                        NSData *o3 = [NSJSONSerialization dataWithJSONObject:root2 options:0 error:nil];
+                        if (o3) { r.body = o3; SMULog(@"   -> GetGameData: sections добавлен (%@, ответ %lu байт)", full ? @"полный GameData.json" : @"только LoginReward — положите GameData.json в smu_server для полного набора", (unsigned long)o3.length); }
+                    }
+                }
             }
             if (r) return r;
         }
