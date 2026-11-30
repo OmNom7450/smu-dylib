@@ -761,6 +761,14 @@ static void SMUFixServerClock(void) {
         SMUCBig (*getSp)(void) = (SMUCBig (*)(void))(0x10017d4b0 + slide);
         uintptr_t root = (uintptr_t)getSp().a, C = 0; uint8_t sy = 9; uint64_t t60 = 0, t68 = 0, t70 = 0;
         static BOOL ours = NO; static int dg = 0, bad = 0;
+        { // Диагностика: сколько дней наград за вход игра разобрала из GameData.LoginReward (менеджер X+0x3a0, вектор [+8,+0x10), элемент 0x28 байт)
+            uintptr_t X = 0, vb = 0, ve = 0; static long lastN = -2; static int lg = 0;
+            if (SMUPtrOK(root) && SMURead(root + 0x9a0, &X, 8) && SMUPtrOK(X) && SMURead(X + 0x3a0 + 8, &vb, 8) && SMURead(X + 0x3a0 + 0x10, &ve, 8)) {
+                long n = (ve >= vb && (ve - vb) % 0x28 == 0) ? (long)((ve - vb) / 0x28) : -1;
+                if (n != lastN && lg++ < 8) { SMULog(@"   -> награды за вход в памяти игры: %ld дней (X=0x%lx begin=0x%lx end=0x%lx)", n, (unsigned long)X, (unsigned long)vb, (unsigned long)ve); SMULogFlush(); }
+                lastN = n;
+            }
+        }
         if (SMUPtrOK(root) && SMURead(root + 0x268, &C, 8) && SMUPtrOK(C) && SMURead(C + 0x58, &sy, 1) && SMURead(C + 0x60, &t60, 8) && SMURead(C + 0x68, &t68, 8) && SMURead(C + 0x70, &t70, 8)) {
             uint64_t nowms = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
             if (dg++ < 4) { SMULog(@"   -> часы игры: C=0x%lx synced=%u t60=%llu t68=%llu t70=%llu (сейчас %llu мс)", (unsigned long)C, sy, t60, t68, t70, nowms); SMULogFlush(); }
