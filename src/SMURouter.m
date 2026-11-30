@@ -687,6 +687,60 @@ static NSString *SMUReadStdString(uintptr_t sp);
 // Все указатели проверяются перед вызовом (прошлый вариант падал на чужом объекте).
 static BOOL SMUPtrOK(uintptr_t a) { return a > 0x100000000ULL && a < 0x300000000000ULL && (a & 7) == 0; }
 
+static void SMUGrantRewardString(NSString *rw, NSMutableDictionary *iv);
+// Награда по порядку: N-я собранная в месяце (не по числу). Февраль: високосность (y%4==0 && y%100!=0) || y%400==0 -> 29, иначе 28.
+// Возврат: inventory-словарь при выдаче, иначе nil и причина в *why.
+static NSDictionary *SMUDailyBonusClaim(NSString **why) {
+    static NSDictionary *bonus = nil;
+    if (!bonus) bonus = [NSJSONSerialization JSONObjectWithData:[kSMUDailyBonusJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    NSDateComponents *dc = [[NSCalendar currentCalendar] components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:[NSDate date]];
+    NSInteger y = dc.year, mo = dc.month, day = dc.day;
+    static const int mdays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    BOOL leap = ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0));
+    NSInteger maxDays = (mo == 2) ? (leap ? 29 : 28) : mdays[mo - 1];
+    NSArray *days = bonus[[NSString stringWithFormat:@"%ld", (long)mo]];
+    NSString *today = [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)y, (long)mo, (long)day];
+    NSString *month = [today substringToIndex:7];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    // Состояние _loginRewards = "ГГГГ-ММ-ДД N": дата последнего получения и число собранных наград в этом месяце.
+    NSString *st = [ud stringForKey:@"smu_loginrewards"] ?: @"";
+    NSArray *sp = [st componentsSeparatedByString:@" "];
+    NSString *lastDate = sp.count == 2 ? sp[0] : @"";
+    NSInteger count = sp.count == 2 ? MAX(0, [sp[1] integerValue]) : 0;
+    if (![lastDate hasPrefix:month]) count = 0;   // новый месяц — сброс собранных наград
+    if (![days isKindOfClass:[NSArray class]]) { *why = @"нет данных месяца"; return nil; }
+    if ([lastDate isEqualToString:today]) { *why = @"награда за этот день уже получена"; return nil; }
+    if (count < 0 || count >= maxDays || count >= (NSInteger)days.count) { *why = @"все награды месяца уже собраны"; return nil; }
+    if (!gCoinAddr) { *why = @"баланс в памяти ещё не найден"; return nil; }
+    [ud setObject:[NSString stringWithFormat:@"%@ %ld", today, (long)(count + 1)] forKey:@"smu_loginrewards"]; [ud synchronize];
+    SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
+    NSMutableDictionary *iv = [NSMutableDictionary dictionary];
+    for (NSString *rw in days[count]) SMUGrantRewardString(rw, iv);
+    int32_t lc = 0, lca = 0;
+    if (gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) { iv[@"coins"] = @(lc); iv[@"cash"] = @(lca); }
+    NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    if (bp && iv[@"coins"]) { bp[@"Coins"] = iv[@"coins"]; bp[@"Cash"] = iv[@"cash"]; SMUSaveBackup(); }
+    SMULog(@"   -> ежедневный бонус %@: награда №%ld из %ld (_loginRewards=\"%@ %ld\"), %@", today, (long)(count + 1), (long)maxDays, today, (long)(count + 1), days[count]);
+    return iv;
+}
+
+// Автовыдача за заход в игру: не раньше чем через 12 с после первого запроса (игра загрузилась), выполняется на главном потоке.
+static void SMUDailyBonusOnLogin(void) {
+    static CFAbsoluteTime t0 = 0, last = 0; static BOOL done = NO;
+    if (done) return;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (!t0) t0 = now;
+    if (now - t0 < 12.0 || now - last < 5.0) return;
+    last = now;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *why = nil;
+        NSDictionary *iv = SMUDailyBonusClaim(&why);
+        if (iv) done = YES;
+        else if ([why isEqualToString:@"награда за этот день уже получена"] || [why isEqualToString:@"все награды месяца уже собраны"]) { done = YES; SMULog(@"   -> ежедневный бонус: %@", why); }
+        else { static int n = 0; if (n++ < 3) SMULog(@"   -> ежедневный бонус не выдан: %@", why); }
+    });
+}
+
 // Серверные часы игры (нужны Паучьим операциям): объект C = [root+0x268], +0x58 «синхронизированы», +0x60 серверное время (мс),
 // +0x68 локальный тик, +0x70 текущее серверное время (мс). Остаток операции = конец - [C+0x70]/1000, а при +0x58 == 0 остаток равен 0
 // и операция завершается сразу. Если синхронизации не было — ставим время вручную и дальше обновляем +0x70 сами.
@@ -1320,6 +1374,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     SMUDailyResetTick();
     SMUFixTimerPortals();
     SMUFixServerClock();
+    SMUDailyBonusOnLogin();
     SMUSyncBalances();
     SMUDumpTiers();
     // SMUScanTierObjects(); // подмена TierTitle отключена: игра вместо неизвестного ключа локализации показывает «error»
@@ -1782,41 +1837,20 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             return SMUPortalResponseRaw(rv);
         }
         if ([lp hasSuffix:@"/validation/claimloginreward.php"]) {
-            // Ежедневный бонус (DailyBonus.json): награда за сегодняшний день месяца, один раз в сутки.
-            // Февраль: високосность (y%4==0 && y%100!=0) || y%400==0 -> 29 дней, иначе 28 (29-й день из файла игнорируется).
-            static NSDictionary *bonus = nil;
-            if (!bonus) bonus = [NSJSONSerialization JSONObjectWithData:[kSMUDailyBonusJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-            NSDateComponents *dc = [[NSCalendar currentCalendar] components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:[NSDate date]];
-            NSInteger y = dc.year, mo = dc.month, day = dc.day;
-            static const int mdays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-            BOOL leap = ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0));
-            NSInteger maxDays = (mo == 2) ? (leap ? 29 : 28) : mdays[mo - 1];
-            NSArray *days = bonus[[NSString stringWithFormat:@"%ld", (long)mo]];
-            NSString *stamp = [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)y, (long)mo, (long)day];
-            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+            // Если игра всё же шлёт запрос на получение: тот же расчёт, тот же защитный «один раз в день».
             NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
-            SMULog(@"   -> portal ClaimLoginReward: параметры=%@ дата=%@ (дней в месяце %ld, високосный=%d)", preq, stamp, (long)maxDays, leap);
+            SMULog(@"   -> portal ClaimLoginReward: параметры=%@", preq);
             NSString *why = nil;
-            if (![days isKindOfClass:[NSArray class]]) why = @"нет данных месяца";
-            else if (day < 1 || day > maxDays || day > (NSInteger)days.count) why = @"день вне допустимых границ";
-            else if ([[ud stringForKey:@"smu_dailybonus_last"] isEqualToString:stamp]) why = @"награда за этот день уже получена";
-            if (why) {
+            NSDictionary *iv = SMUDailyBonusClaim(&why);
+            if (!iv && ![why isEqualToString:@"награда за этот день уже получена"] && ![why isEqualToString:@"баланс в памяти ещё не найден"]) {
                 SMULog(@"   -> ежедневный бонус ОТКАЗ: %@", why);
                 NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}];
                 if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]];
                 return SMUPortalResponseRaw(e);
             }
-            [ud setObject:stamp forKey:@"smu_dailybonus_last"]; [ud synchronize];
-            SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
-            NSMutableDictionary *iv = [NSMutableDictionary dictionary];
-            for (NSString *rw in days[day - 1]) SMUGrantRewardString(rw, iv);
-            int32_t lc = 0, lca = 0;
-            if (gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) { iv[@"coins"] = @(lc); iv[@"cash"] = @(lca); }
-            NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
-            if (bp && iv[@"coins"]) { bp[@"Coins"] = iv[@"coins"]; bp[@"Cash"] = iv[@"cash"]; SMUSaveBackup(); }
-            if (iv.count) rv[@"inventory"] = iv;
-            SMULog(@"   -> ежедневный бонус: день %ld, награды %@", (long)day, days[day - 1]);
+            if (!iv) { SMULog(@"   -> ежедневный бонус: %@", why); NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}]; if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]]; return SMUPortalResponseRaw(e); }
+            rv[@"inventory"] = iv;
             return SMUPortalResponseRaw(rv);
         }
         if ([lp hasSuffix:@"/validation/spideyopsstart.php"]) {

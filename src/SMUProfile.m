@@ -85,6 +85,15 @@
         m[@"inventory"] = [_inventory copy];
         // VIP-порталы открываются по тратам игрока: всегда отдаём total_spent = 1.99 и total_transactions = 1.
         m[@"total_spent"] = @1.99; m[@"total_transactions"] = @1;
+        { // Ежедневный бонус: "_loginRewards" = "ГГГГ-ММ-ДД N" (дата последнего получения, число собранных наград); в новом месяце N = 0.
+            NSString *lr = [[NSUserDefaults standardUserDefaults] stringForKey:@"smu_loginrewards"];
+            NSArray *sp = [lr componentsSeparatedByString:@" "];
+            if (sp.count == 2 && [sp[0] length] == 10) {
+                NSDateFormatter *f = [[NSDateFormatter alloc] init]; f.dateFormat = @"yyyy-MM";
+                NSString *cur = [f stringFromDate:[NSDate date]];
+                m[@"_loginRewards"] = [sp[0] hasPrefix:cur] ? lr : [NSString stringWithFormat:@"%@ 0", sp[0]];
+            }
+        }
         { // Активная Паучья операция (ключ "_spideyOps" разбирает игра: Id, timeStart, timeEnd, Reward, index); хранится в настройках между запусками.
             id ops = [[NSUserDefaults standardUserDefaults] objectForKey:@"smu_ops_state"];
             if ([ops isKindOfClass:[NSDictionary class]] && [ops[@"Id"] integerValue] > 0) m[@"_spideyOps"] = ops;
