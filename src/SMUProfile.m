@@ -89,7 +89,7 @@
             NSString *lr = [[NSUserDefaults standardUserDefaults] stringForKey:@"smu_loginrewards"];
             NSArray *sp = [lr componentsSeparatedByString:@" "];
             if (sp.count == 2 && [sp[0] length] == 10) {
-                NSDateFormatter *f = [[NSDateFormatter alloc] init]; f.dateFormat = @"yyyy-MM";
+                NSDateFormatter *f = [[NSDateFormatter alloc] init]; f.dateFormat = @"yyyy-MM"; f.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
                 NSString *cur = [f stringFromDate:[NSDate date]];
                 m[@"_loginRewards"] = [sp[0] hasPrefix:cur] ? lr : [NSString stringWithFormat:@"%@ 0", sp[0]];
             }

@@ -690,10 +690,13 @@ static BOOL SMUPtrOK(uintptr_t a) { return a > 0x100000000ULL && a < 0x300000000
 static void SMUGrantRewardString(NSString *rw, NSMutableDictionary *iv);
 // Награда по порядку: N-я собранная в месяце (не по числу). Февраль: високосность (y%4==0 && y%100!=0) || y%400==0 -> 29, иначе 28.
 // Возврат: inventory-словарь при выдаче, иначе nil и причина в *why.
+static NSCalendar *SMUUTCCalendar(void) {
+    NSCalendar *c = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian]; c.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; return c;
+}
 static NSDictionary *SMUDailyBonusClaim(NSString **why) {
     static NSDictionary *bonus = nil;
     if (!bonus) bonus = [NSJSONSerialization JSONObjectWithData:[kSMUDailyBonusJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-    NSDateComponents *dc = [[NSCalendar currentCalendar] components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:[NSDate date]];
+    NSDateComponents *dc = [SMUUTCCalendar() components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:[NSDate date]];
     NSInteger y = dc.year, mo = dc.month, day = dc.day;
     static const int mdays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     BOOL leap = ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0));
@@ -711,6 +714,7 @@ static NSDictionary *SMUDailyBonusClaim(NSString **why) {
     if (![days isKindOfClass:[NSArray class]]) { *why = @"нет данных месяца"; return nil; }
     if ([lastDate isEqualToString:today]) { *why = @"награда за этот день уже получена"; return nil; }
     if (count < 0 || count >= maxDays || count >= (NSInteger)days.count) { *why = @"все награды месяца уже собраны"; return nil; }
+    SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);   // поиск адреса баланса в памяти (если ещё не найден)
     if (!gCoinAddr) { *why = @"баланс в памяти ещё не найден"; return nil; }
     [ud setObject:[NSString stringWithFormat:@"%@ %ld", today, (long)(count + 1)] forKey:@"smu_loginrewards"]; [ud synchronize];
     SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
@@ -1644,6 +1648,31 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             SMULog(@"   -> portal %@ -> %@", lp.lastPathComponent, pf);
             SMUResponse *r = SMUFileResponse(pf);
             if (r && [pf isEqualToString:@"special_missions.json"]) {
+                // Награды за вход: игра берёт из GameData.LoginReward запись с Year/Month == текущей (gmtime) и без неё пишет «нет наград».
+                // Строим записи для текущего и следующего года из DailyBonus.json (в феврале невисокосного года лишний 29-й день отбрасываем).
+                id bb = [NSJSONSerialization JSONObjectWithData:r.body options:NSJSONReadingMutableContainers error:nil];
+                if ([bb isKindOfClass:[NSMutableDictionary class]]) {
+                    NSDictionary *bn = [NSJSONSerialization JSONObjectWithData:[kSMUDailyBonusJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+                    NSCalendar *gc = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian]; gc.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+                    NSInteger yy = [gc component:NSCalendarUnitYear fromDate:[NSDate date]];
+                    NSMutableArray *years = [NSMutableArray array];
+                    static const int md[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+                    for (NSInteger Y = yy - 1; Y <= yy + 1; Y++) {
+                        BOOL lp2 = ((Y % 4 == 0 && Y % 100 != 0) || (Y % 400 == 0));
+                        NSMutableArray *ms = [NSMutableArray array];
+                        for (int m = 1; m <= 12; m++) {
+                            NSArray *dl = bn[[NSString stringWithFormat:@"%d", m]]; if (![dl isKindOfClass:[NSArray class]]) continue;
+                            NSInteger cap = (m == 2) ? (lp2 ? 29 : 28) : md[m - 1];
+                            NSMutableArray *ds = [NSMutableArray array];
+                            for (NSInteger i = 0; i < (NSInteger)dl.count && i < cap; i++) [ds addObject:@{@"Rewards": dl[i]}];
+                            [ms addObject:@{@"Month": @(m), @"Days": ds}];
+                        }
+                        [years addObject:@{@"Year": @(Y), @"Monthes": ms}];
+                    }
+                    bb[@"LoginReward"] = years;
+                    NSData *o2 = [NSJSONSerialization dataWithJSONObject:bb options:0 error:nil];
+                    if (o2) { r.body = o2; SMULog(@"   -> GetGameData: LoginReward для %ld-%ld годов (по DailyBonus.json)", (long)(yy - 1), (long)(yy + 1)); }
+                }
                 // Порталы вкладки Special: если рядом лежит smu_server/special_portals.json (файл SpecialPortals.json: {"Special":[...]}),
                 // добавляем его в GameData ответа как Portals.Special — игра получает все порталы из файла.
                 NSData *sp = SMULoadResource(@"special_portals.json");
