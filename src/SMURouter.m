@@ -1546,6 +1546,13 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     }
     // Авторизация Gaia (Janus): GET .../authenticate?password=... и POST .../authorize (OAuth2 password grant).
     // Формат ответа угадан по стандартному OAuth2; реальный формат игры проверяется по логу.
+    // Социальные запросы Gaia: пустая заглушка-объект читалась игрой как заявка в друзья от 1970 года (во «Входящих»),
+    // а ответ на её принятие/отклонение вызывал окно «обновите игру». Отдаём пустые списки.
+    if ([lp hasPrefix:@"/social/accounts/me/requests"] || [lp hasPrefix:@"/social/accounts/me/connections"]) {
+        BOOL isGet = [method caseInsensitiveCompare:@"GET"] == NSOrderedSame;
+        SMULog(@"   -> social %@ %@ -> %@", method, lp, isGet ? @"[]" : @"{}");
+        return SMUJSONResponse(isGet ? (id)@[] : (id)@{});
+    }
     if ([lp hasSuffix:@"/authenticate"]) {
         SMULog(@"   -> auth authenticate");
         return SMUJSONResponse(@{@"status": @"ok"});
