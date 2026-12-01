@@ -1729,6 +1729,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             pt2[@"Special"] = list; secs[@"Portals"] = pt2;
                         }
                         root2[@"sections"] = secs;
+                        // Колбэк GetGameData (0x1007b3828) разбирает "sections" только при флаге успеха; флаг берётся из целого "success" (как у RankUp).
+                        root2[@"success"] = @1;
                         NSData *o3 = [NSJSONSerialization dataWithJSONObject:root2 options:0 error:nil];
                         if (o3) { r.body = o3; SMULog(@"   -> GetGameData: sections добавлен (%@, ответ %lu байт)", full ? @"полный GameData.json" : @"только LoginReward — положите GameData.json в smu_server для полного набора", (unsigned long)o3.length); }
                     }
