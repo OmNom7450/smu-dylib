@@ -1749,6 +1749,13 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             return r;
                         }
                         if (loginYears) secs[@"LoginReward"] = loginYears;
+                        // Версия данных должна совпадать с версией клиента (4.6.0c), иначе игра показывает «Требуется обновиться до последней версии».
+                        {
+                            NSString *cid = [preq[@"client_id"] isKindOfClass:[NSString class]] ? preq[@"client_id"] : nil;
+                            if (cid.length < 8) cid = @"1765:53919:4.6.0c:ios:appstore";
+                            if (full) SMULog(@"   -> GetGameData: Version в GameData.json был %@ -> %@", secs[@"Version"], cid);
+                            secs[@"Version"] = @{@"Version": cid};
+                        }
                         if (full && [list isKindOfClass:[NSArray class]]) {
                             NSMutableDictionary *pt2 = [secs[@"Portals"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"Portals"] : [NSMutableDictionary dictionary];
                             pt2[@"Special"] = list; secs[@"Portals"] = pt2;
