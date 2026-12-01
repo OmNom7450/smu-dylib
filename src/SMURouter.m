@@ -1384,7 +1384,31 @@ static SMUResponse *SMUPortalResponseRaw(id obj) {
     SMULog(@"   portal response mode %ld, %lu B", (long)mode, (unsigned long)b64.length);
     return SMUMakeResponse(200, @"text/plain; charset=utf-8", b64);
 }
-
+static SMUResponse *SMUNoUpdateResponse(NSDictionary *preq) {
+    long long now = (long long)[[NSDate date] timeIntervalSince1970];
+    NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"result": @"ok",
+        @"status": @0,
+        @"error": @0,
+        @"success": @1,
+        @"server_time": @(now),
+        @"time": @(now),
+        @"update": @NO,
+        @"update_available": @NO,
+        @"update_required": @NO,
+        @"force_update": @NO,
+        @"must_update": @NO,
+        @"is_force_update": @NO,
+        @"maintenance": @NO,
+        @"min_version": @"4.6.0c",
+        @"latest_version": @"4.6.0c",
+        @"current_version": @"4.6.0c",
+    }];
+    if ([preq isKindOfClass:[NSDictionary class]] && preq[@"srequestID"]) {
+        o[@"srequestID"] = @[preq[@"srequestID"]];
+    }
+    return SMUPortalResponseRaw(o);
+}
 // Заглушка для проверки соединения / профиля (GenericXPlayer_v1.php и любые непонятные запросы).
 // ВНИМАНИЕ: реальный формат ответа оригинального сервера мне неизвестен, это предположение.
 // Поля можно переопределить через "stub" в smu_mock.json.
@@ -1397,6 +1421,13 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         @"server_time": @(now),
         @"time": @(now),
         @"message": @"SMULocalMock offline stub",
+        @"update": @NO,
+        @"update_available": @NO,
+        @"update_required": @NO,
+        @"force_update": @NO,
+        @"must_update": @NO,
+        @"min_version": @"4.6.0c",
+        @"latest_version": @"4.6.0c",
     }];
     if (withProfile && SMULoadResource(@"start.json")) {
         o[@"profile"] = [[SMUProfile shared] startDocumentConsumingMail:NO];
@@ -1443,7 +1474,21 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     if ([path isEqualToString:@"/__smu/profile"]) {
         return SMUJSONResponse([[SMUProfile shared] snapshot]);
     }
+    NSString *lp = path.lowercaseString;
 
+    // Перехват запросов проверки версии/обновления
+    BOOL looksLikeUpdateCheck =
+        [lp containsString:@"version"] ||
+        [lp containsString:@"update"] ||
+        [lp containsString:@"upgrade"] ||
+        [hay containsString:@"force_update"] ||
+        [hay containsString:@"update_required"] ||
+        [hay containsString:@"checkversion"];
+    if (looksLikeUpdateCheck && ![lp containsString:@"/updateprofile/"]) {
+        NSDictionary *upReq = [lp containsString:@"/api/v"] ? SMUDecodePortalBody(body, query) : nil;
+        SMULog(@"   -> update check intercepted (%@) -> no update required", path);
+        return SMUNoUpdateResponse(upReq);
+    }
     // 1. Пользовательские правила из smu_mock.json: {"routes":[{"match":"substr","file":"x.json"}]}
     id routes = SMUConfig()[@"routes"];
     if ([routes isKindOfClass:[NSArray class]]) {
@@ -1473,7 +1518,6 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     // Формат взят из описания офлайн-сервера другой игры Gameloft на том же Eve/Gaia
     // (github.com/Swarce/mcvs-offline, docs/protocol/auth.md) и совпадает с полями клиента
     // (preferred, country_code). Для этой игры не проверено.
-    NSString *lp = path.lowercaseString;
     // Документ профиля (GET /storage/profiles/.../myprofile): игра кладёт ответ в профиль (+0x48) и разбирает его поля (0x1003829b0).
     // Пока документа нет, профиль «пуст» и панель «Ежедневный бонус» вечно пишет «ЗАГРУЗКА…» (0x100382374). Отдаём ТОЛЬКО _loginRewards:
     // остальные поля (inventory и т.д.) не трогаем, чтобы не затереть баланс данными из start.json.
