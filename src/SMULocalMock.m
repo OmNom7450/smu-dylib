@@ -61,10 +61,32 @@ static void SMUSetupQuickAction(void) {
     }
 }
 
+// Игра после первого запуска сохраняет GameData в кэш (GameData_Hash.json + файлы разделов) и при втором запуске разбирает его ещё до ответа
+// сервера, после чего показывает «Требуется обновиться до последней версии». Без файла GameData_Hash.json кэш считается недействительным
+// (0x1007ad59c) и игра ведёт себя как при первом запуске — берёт данные из ответа GetGameData мока. Удаляем только этот файл.
+static void SMUDropGameDataCache(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *home = NSHomeDirectory();
+    int n = 0;
+    for (NSString *sub in @[@"Documents", @"Library", @"tmp"]) {
+        NSString *root = [home stringByAppendingPathComponent:sub];
+        NSDirectoryEnumerator *en = [fm enumeratorAtPath:root];
+        NSString *rel;
+        while ((rel = [en nextObject])) {
+            if ([rel.lastPathComponent isEqualToString:@"GameData_Hash.json"]) {
+                NSString *full = [root stringByAppendingPathComponent:rel];
+                if ([fm removeItemAtPath:full error:nil]) { n++; SMULog(@"кэш GameData: удалён %@", full); }
+            }
+        }
+    }
+    if (!n) SMULog(@"кэш GameData: GameData_Hash.json не найден (удалять нечего)");
+}
+
 __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
+        SMUDropGameDataCache();
         if (!SMUServerStart()) {
             SMULog(@"server did not start; hooks NOT installed (requests go to the network as usual)");
             return;
