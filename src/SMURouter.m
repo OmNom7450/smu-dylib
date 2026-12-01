@@ -769,6 +769,20 @@ static void SMUFixServerClock(void) {
                 lastN = n;
             }
         }
+        { // Панель «Ежедневный бонус» рисует сетку только если «срок профиля» [profile+0x60] ещё не истёк (0x100382374: now > [+0x60] -> «ЗАГРУЗКА…»).
+          // Игра продлевает срок после синхронизации профиля с сервером (+0x68 = 15 мин), в моке её нет — продлеваем сами, как это делает игра.
+            uintptr_t pf = 0; uint64_t pe = 0, pttl = 0; uint8_t pj = 0xff; static int lp = 0; static uint64_t lastExt = 0;
+            if (SMUPtrOK(root) && SMURead(root + 0x960, &pf, 8) && SMUPtrOK(pf) && SMURead(pf + 0x60, &pe, 8) && SMURead(pf + 0x68, &pttl, 8)) {
+                SMURead(pf + 0x48, &pj, 1);
+                uint64_t nm2 = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
+                if (pe < nm2 + 30000 && pttl < 86400000ULL * 365) {
+                    uint64_t ne = nm2 + (pttl ? pttl : 900000ULL);
+                    *(uint64_t *)(pf + 0x60) = ne;
+                    if (lp++ < 6) { SMULog(@"   -> профиль 0x%lx: срок данных [+0x60] %llu < now %llu (ttl=%llu, json-тип=%u) -> продлён до %llu", (unsigned long)pf, pe, nm2, pttl, pj, ne); SMULogFlush(); }
+                    lastExt = nm2;
+                }
+            }
+        }
         if (SMUPtrOK(root) && SMURead(root + 0x268, &C, 8) && SMUPtrOK(C) && SMURead(C + 0x58, &sy, 1) && SMURead(C + 0x60, &t60, 8) && SMURead(C + 0x68, &t68, 8) && SMURead(C + 0x70, &t70, 8)) {
             uint64_t nowms = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
             if (dg++ < 4) { SMULog(@"   -> часы игры: C=0x%lx synced=%u t60=%llu t68=%llu t70=%llu (сейчас %llu мс)", (unsigned long)C, sy, t60, t68, t70, nowms); SMULogFlush(); }
