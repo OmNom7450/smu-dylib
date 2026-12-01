@@ -1401,6 +1401,12 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     if (withProfile && SMULoadResource(@"start.json")) {
         o[@"profile"] = [[SMUProfile shared] startDocumentConsumingMail:NO];
     }
+    // Флаги Olympus (OLS*): игра читает их как строки "true"/"false"; OLSMandatoryUpdate=true даёт окно "обновите игру".
+    o[@"OLSMandatoryUpdate"] = @"false";
+    o[@"OLSBannedFromGame"] = @"false";
+    o[@"OLSBannedFromSocial"] = @"false";
+    o[@"needClientUpdate"] = @NO;
+    o[@"isNeedUpdateOlympus"] = @NO;
     id override = SMUConfig()[@"stub"];
     if ([override isKindOfClass:[NSDictionary class]]) [o addEntriesFromDictionary:override];
     return SMUJSONResponse(o);
