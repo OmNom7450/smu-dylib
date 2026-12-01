@@ -774,6 +774,21 @@ static void SMUFixServerClock(void) {
             uintptr_t pf = 0; uint64_t pe = 0, pttl = 0; uint8_t pj = 0xff; static int lp = 0; static uint64_t lastExt = 0;
             if (SMUPtrOK(root) && SMURead(root + 0x960, &pf, 8) && SMUPtrOK(pf) && SMURead(pf + 0x60, &pe, 8) && SMURead(pf + 0x68, &pttl, 8)) {
                 SMURead(pf + 0x48, &pj, 1);
+                // Документ профиля [+0x48] — Json::Value (jsoncpp: тип в байте +8 => pf+0x50). Тип 0 = null: панель считает профиль пустым (0x100382374)
+                // и пишет «ЗАГРУЗКА…». Ответ сервера с документом профиля в моке не доходит до этого поля, поэтому кладём пустой JSON-объект
+                // тем же способом, каким игра чистит поле (0x100382478: ctor 0x1012fd358, swap 0x1012fdb44, dtor 0x1012fd3f4), только с типом objectValue (7).
+                uint8_t jt = 0xff; static int jl = 0;
+                if (SMURead(pf + 0x50, &jt, 1) && jt == 0) {
+                    void (*jctor)(void *, int) = (void (*)(void *, int))(0x1012fd358 + slide);
+                    void (*jswap)(void *, void *) = (void (*)(void *, void *))(0x1012fdb44 + slide);
+                    void (*jdtor)(void *) = (void (*)(void *))(0x1012fd3f4 + slide);
+                    uint64_t tmpv[8] = {0};
+                    jctor(tmpv, 7);
+                    jswap((void *)(pf + 0x48), tmpv);
+                    jdtor(tmpv);
+                    uint8_t jt2 = 0xff; SMURead(pf + 0x50, &jt2, 1);
+                    if (jl++ < 6) { SMULog(@"   -> профиль 0x%lx: документ профиля [+0x48] был null (тип 0) -> пустой объект, тип теперь %u — панель «Ежедневный бонус» перестаёт ждать загрузку", (unsigned long)pf, jt2); SMULogFlush(); }
+                }
                 uint64_t nm2 = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
                 if (pe < nm2 + 30000 && pttl < 86400000ULL * 365) {
                     uint64_t ne = nm2 + (pttl ? pttl : 900000ULL);
