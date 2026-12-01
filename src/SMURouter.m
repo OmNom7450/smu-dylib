@@ -710,13 +710,18 @@ static NSDictionary *SMUDailyBonusClaim(NSString **why) {
     NSArray *sp = [st componentsSeparatedByString:@" "];
     NSString *lastDate = sp.count == 2 ? sp[0] : @"";
     NSInteger count = sp.count == 2 ? MAX(0, [sp[1] integerValue]) : 0;
+    // Разблокировка следующей награды — через 24 часа после предыдущего получения (метка времени smu_login_ts).
+    // Старое состояние без метки (автовыдача прошлых версий) считаем не полученным: награду можно забрать кнопкой.
+    double lastTs = [ud doubleForKey:@"smu_login_ts"], nowTs = [[NSDate date] timeIntervalSince1970];
+    BOOL legacy = (lastTs <= 0 && st.length > 0);
+    if (legacy) { lastDate = @""; count = MAX(0, count - 1); }
     if (![lastDate hasPrefix:month]) count = 0;   // новый месяц — сброс собранных наград
     if (![days isKindOfClass:[NSArray class]]) { *why = @"нет данных месяца"; return nil; }
-    if ([lastDate isEqualToString:today]) { *why = @"награда за этот день уже получена"; return nil; }
+    if (lastTs > 0 && nowTs < lastTs + 86400.0) { *why = @"награда за этот день уже получена"; SMULog(@"   -> следующая награда через %ld мин", (long)((lastTs + 86400.0 - nowTs) / 60)); return nil; }
     if (count < 0 || count >= maxDays || count >= (NSInteger)days.count) { *why = @"все награды месяца уже собраны"; return nil; }
     SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);   // поиск адреса баланса в памяти (если ещё не найден)
     if (!gCoinAddr) { *why = @"баланс в памяти ещё не найден"; return nil; }
-    [ud setObject:[NSString stringWithFormat:@"%@ %ld", today, (long)(count + 1)] forKey:@"smu_loginrewards"]; [ud synchronize];
+    [ud setObject:[NSString stringWithFormat:@"%@ %ld", today, (long)(count + 1)] forKey:@"smu_loginrewards"]; [ud setDouble:nowTs forKey:@"smu_login_ts"]; [ud synchronize];
     SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
     NSMutableDictionary *iv = [NSMutableDictionary dictionary];
     for (NSString *rw in days[count]) SMUGrantRewardString(rw, iv);
@@ -731,6 +736,9 @@ static NSDictionary *SMUDailyBonusClaim(NSString **why) {
 // Автовыдача за заход в игру: не раньше чем через 12 с после первого запроса (игра загрузилась), выполняется на главном потоке.
 static void SMUDailyBonusOnLogin(void) {
     static CFAbsoluteTime t0 = 0, last = 0; static BOOL done = NO;
+    // Автовыдача отключена: награду выдаёт кнопка «Забрать» (ClaimLoginReward.php), иначе к её нажатию награда дня уже «получена».
+    // Вернуть автовыдачу: "daily_auto": true в smu_mock.json.
+    if (![SMUConfig()[@"daily_auto"] boolValue]) return;
     if (done) return;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (!t0) t0 = now;
