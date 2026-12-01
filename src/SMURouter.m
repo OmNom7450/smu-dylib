@@ -1778,7 +1778,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         {
                             NSString *cid = [preq[@"client_id"] isKindOfClass:[NSString class]] ? preq[@"client_id"] : nil;
                             NSString *bundleVer = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-                            NSString *verStr = bundleVer.length ? bundleVer : @"4.6.0";
+                            NSString *verStr = bundleVer.length ? bundleVer : @"4.6.0c";
                             if (cid.length < 8) cid = [NSString stringWithFormat:@"1765:53919:%@:ios:appstore", verStr];
                             NSMutableDictionary *vobj = [secs[@"Version"] isKindOfClass:[NSDictionary class]] ? [secs[@"Version"] mutableCopy] : [NSMutableDictionary dictionary];
                             vobj[@"Version"] = cid;
