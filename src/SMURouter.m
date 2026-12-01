@@ -1492,11 +1492,71 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
 
 @implementation SMURouter
 
+static NSString *SMUCurrentClientVersionString(void) {
+    NSString *bundleVer = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    return bundleVer.length ? bundleVer : @"4.6.0c";
+}
+
+static NSString *SMUBuildClientID(NSDictionary *preq, NSString *verStr) {
+    NSString *cid = [preq[@"client_id"] isKindOfClass:[NSString class]] ? preq[@"client_id"] : nil;
+    if (cid.length >= 8) {
+        NSArray *parts = [cid componentsSeparatedByString:@":"];
+        if (parts.count >= 5) {
+            NSMutableArray *updated = [parts mutableCopy];
+            updated[2] = verStr;
+            return [updated componentsJoinedByString:@":"];
+        }
+        return cid;
+    }
+    return [NSString stringWithFormat:@"1765:53919:%@:ios:appstore", verStr];
+}
+
+static void SMUSyncClientVersion(NSDictionary *preq, NSMutableDictionary *secs, BOOL logDetails) {
+    NSString *verStr = SMUCurrentClientVersionString();
+    NSString *cid = SMUBuildClientID(preq, verStr);
+
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (![[ud stringForKey:@"smu_last_game_version"] isEqualToString:verStr]) {
+        [ud setObject:verStr forKey:@"smu_last_game_version"];
+        [ud setObject:cid forKey:@"smu_last_client_id"];
+        [ud synchronize];
+    }
+
+    if ([gSMUBackup isKindOfClass:[NSMutableDictionary class]]) {
+        NSMutableDictionary *prof = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+        if (prof && ![[prof[@"GameVersion"] description] isEqualToString:verStr]) {
+            prof[@"GameVersion"] = verStr;
+            SMUSaveBackup();
+        }
+    }
+
+    if ([secs isKindOfClass:[NSMutableDictionary class]]) {
+        NSMutableDictionary *vobj = [secs[@"Version"] isKindOfClass:[NSDictionary class]]
+            ? [secs[@"Version"] mutableCopy]
+            : [NSMutableDictionary dictionary];
+        vobj[@"Version"] = cid;
+        vobj[@"GameVersion"] = verStr;
+        secs[@"Version"] = vobj;
+    }
+
+    if (logDetails) {
+        SMULog(@"   -> Version sync: Version -> %@ (GameVersion=%@)", cid, verStr);
+    }
+}
+
 + (SMUResponse *)responseForMethod:(NSString *)method
                               path:(NSString *)path
                              query:(NSString *)query
                               body:(NSData *)body {
     SMUReportPreviousCrash();
+    {
+        NSDictionary *reqParams = [path.lowercaseString containsString:@"/api/v"] ? SMUDecodePortalBody(body, query) : nil;
+        static NSString *loggedVerSession = nil;
+        NSString *curVer = SMUCurrentClientVersionString();
+        BOOL shouldLog = ![loggedVerSession isEqualToString:curVer];
+        if (shouldLog) loggedVerSession = curVer;
+        SMUSyncClientVersion(reqParams, nil, shouldLog);
+    }
     SMUDailyResetTick();
     SMUFixTimerPortals();
     SMUFixServerClock();
@@ -1846,15 +1906,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         if (loginYears) secs[@"LoginReward"] = loginYears;
                         // Версия данных должна совпадать с версией клиента, иначе игра показывает «Требуется обновиться до последней версии».
                         {
-                            NSString *cid = [preq[@"client_id"] isKindOfClass:[NSString class]] ? preq[@"client_id"] : nil;
-                            NSString *bundleVer = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-                            NSString *verStr = bundleVer.length ? bundleVer : @"4.6.0c";
-                            if (cid.length < 8) cid = [NSString stringWithFormat:@"1765:53919:%@:ios:appstore", verStr];
-                            NSMutableDictionary *vobj = [secs[@"Version"] isKindOfClass:[NSDictionary class]] ? [secs[@"Version"] mutableCopy] : [NSMutableDictionary dictionary];
-                            vobj[@"Version"] = cid;
-                            vobj[@"GameVersion"] = verStr;
-                            if (full) SMULog(@"   -> GetGameData: Version -> %@ (GameVersion=%@)", cid, verStr);
-                            secs[@"Version"] = vobj;
+                            SMUSyncClientVersion(preq, secs, full);
                         }
                         if (full && [list isKindOfClass:[NSArray class]]) {
                             NSMutableDictionary *pt2 = [secs[@"Portals"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"Portals"] : [NSMutableDictionary dictionary];
