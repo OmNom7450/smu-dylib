@@ -171,7 +171,7 @@ static NSData *SMUXXTEAEncrypt(NSData *in) {
     return buf;
 }
 
-// Расшифровывает params из тела запроса (encrypt=&params=<urlencoded base64>) в словарь; nil, если не вышло.
+// Расшифровывает params из тела запроса (encrypt=¶ms=<urlencoded base64>) в словарь; nil, если не вышло.
 static NSDictionary *SMUDecodePortalBody(NSData *body, NSString *query) {
     NSString *all = [NSString stringWithFormat:@"%@&%@", query ?: @"",
                      body ? ([[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding] ?: @"") : @""];
@@ -1641,7 +1641,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     }
 
     // 2c. Портал игры (пути взяты из таблицы запросов в бинарнике: /game_portal/.../api/v460/<Группа>/<Метод>.php).
-    // Тела запросов зашифрованы (encrypt=&params=...), формат ответов игры неизвестен — отдаём сохранённые файлы
+    // Тела запросов зашифрованы (encrypt=¶ms=...), формат ответов игры неизвестен — отдаём сохранённые файлы
     // как есть и пишем в лог, что ответила игра, чтобы уточнить на следующем шаге.
     {
         NSDictionary *preq = [lp containsString:@"/api/v"] ? SMUDecodePortalBody(body, query) : nil;
