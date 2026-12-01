@@ -1633,6 +1633,10 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             SMULog(@"   -> backup stored: coins=%@", gSMUBackup[@"Profile"][@"Coins"]);
             SMUSaveBackup();
             SMUSyncBalances();
+            // Ответ без success=1 игра считает ошибкой синхронизации (возможное «обновите игру»): отдаём успех.
+            NSMutableDictionary *brv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
+            if (preq[@"srequestID"]) brv[@"srequestID"] = @[preq[@"srequestID"]];
+            return SMUPortalResponseRaw(brv);
         }
         if ([lp hasSuffix:@"/validation/rankup.php"]) {
             SMUScanIfRequested(YES);
