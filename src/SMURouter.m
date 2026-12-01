@@ -714,8 +714,10 @@ static NSDictionary *SMUDailyBonusClaim(NSString **why) {
     NSDate *now = [NSDate date];
     double nowTs = [now timeIntervalSince1970];
 
-    NSDateComponents *dc = [SMUUTCCalendar() components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:now];
+    NSCalendar *cal = SMUUTCCalendar();
+    NSDateComponents *dc = [cal components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:now];
     NSInteger y = dc.year, mo = dc.month, day = dc.day;
+
     static const int mdays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     BOOL leap = ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0));
     NSInteger maxDays = (mo == 2) ? (leap ? 29 : 28) : mdays[mo - 1];
@@ -735,20 +737,27 @@ static NSDictionary *SMUDailyBonusClaim(NSString **why) {
     NSString *lastDate = (sp.count == 2) ? sp[0] : @"";
     NSInteger count = (sp.count == 2) ? MAX(0, [sp[1] integerValue]) : 0;
 
-    double lastTs = [ud doubleForKey:@"smu_login_ts"];
-    BOOL legacy = (lastTs <= 0 && st.length > 0);
-    if (legacy) {
-        lastDate = @"";
-        count = MAX(0, count - 1);
-    }
-    if (![lastDate hasPrefix:month]) {
-        count = 0;
+    // Если дата в _loginRewards относится к текущему дню — награда уже забрана сегодня.
+    // Блокировка действует до начала следующего календарного дня (00:00 UTC следующего дня).
+    if ([lastDate isEqualToString:today]) {
+        NSDateComponents *nextDayComps = [[NSDateComponents alloc] init];
+        nextDayComps.year = y;
+        nextDayComps.month = mo;
+        nextDayComps.day = day + 1;
+        nextDayComps.hour = 0;
+        nextDayComps.minute = 0;
+        nextDayComps.second = 0;
+        NSDate *nextResetDate = [cal dateFromComponents:nextDayComps];
+        NSTimeInterval secLeft = nextResetDate ? MAX(0.0, [nextResetDate timeIntervalSinceDate:now]) : 0.0;
+
+        if (why) *why = @"награда за этот день уже получена";
+        SMULog(@"   -> следующая награда через %ld мин (в 00:00 UTC следующего дня)", (long)(secLeft / 60.0));
+        return nil;
     }
 
-    if (lastTs > 0 && nowTs < lastTs + 86400.0) {
-        if (why) *why = @"награда за этот день уже получена";
-        SMULog(@"   -> следующая награда через %ld мин", (long)((lastTs + 86400.0 - nowTs) / 60));
-        return nil;
+    // Если начался новый месяц, счётчик собранных наград месяца сбрасывается в 0.
+    if (![lastDate hasPrefix:month]) {
+        count = 0;
     }
 
     NSInteger availableDays = MIN(maxDays, (NSInteger)days.count);
@@ -792,9 +801,12 @@ static NSDictionary *SMUDailyBonusClaim(NSString **why) {
                           SMURead((uintptr_t)gCoinAddr - 4, &lca, 4));
 
     NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
-    if (bp && hasMemBalance) {
-        bp[@"Coins"] = @(lc);
-        bp[@"Cash"] = @(lca);
+    if (bp) {
+        if (hasMemBalance) {
+            bp[@"Coins"] = @(lc);
+            bp[@"Cash"] = @(lca);
+        }
+        bp[@"_loginRewards"] = nextState;
         SMUSaveBackup();
     }
 
