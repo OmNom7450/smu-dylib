@@ -1459,6 +1459,16 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     // (github.com/Swarce/mcvs-offline, docs/protocol/auth.md) и совпадает с полями клиента
     // (preferred, country_code). Для этой игры не проверено.
     NSString *lp = path.lowercaseString;
+    // Документ профиля (GET /storage/profiles/.../myprofile): игра кладёт ответ в профиль (+0x48) и разбирает его поля (0x1003829b0).
+    // Пока документа нет, профиль «пуст» и панель «Ежедневный бонус» вечно пишет «ЗАГРУЗКА…» (0x100382374). Отдаём ТОЛЬКО _loginRewards:
+    // остальные поля (inventory и т.д.) не трогаем, чтобы не затереть баланс данными из start.json.
+    if ([lp containsString:@"/storage/profiles/"] && [lp hasSuffix:@"/myprofile"]) {
+        NSString *lr = [[SMUProfile shared] startDocumentConsumingMail:NO][@"_loginRewards"];
+        NSMutableDictionary *pd = [NSMutableDictionary dictionary];
+        if ([lr isKindOfClass:[NSString class]]) pd[@"_loginRewards"] = lr;
+        SMULog(@"   -> myprofile: отдан документ профиля только с _loginRewards=%@", lr ?: @"(нет)");
+        return SMUJSONResponse(pd);
+    }
     if ([lp hasSuffix:@"/datacenters"]) {
         // Формат ответа для этой версии клиента неизвестен, поэтому варианты перебираются: при каждом
         // новом запросе (т.е. запуске игры) отдаётся следующий вариант. Номер пишется в лог.
