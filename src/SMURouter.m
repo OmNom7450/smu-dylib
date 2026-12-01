@@ -731,6 +731,9 @@ static NSDictionary *SMUDailyBonusClaim(NSString **why) {
 // Автовыдача за заход в игру: не раньше чем через 12 с после первого запроса (игра загрузилась), выполняется на главном потоке.
 static void SMUDailyBonusOnLogin(void) {
     static CFAbsoluteTime t0 = 0, last = 0; static BOOL done = NO;
+    // Автовыдача отключена: награду выдаёт кнопка «Забрать» (ClaimLoginReward.php), иначе к её нажатию награда дня уже «получена».
+    // Вернуть автовыдачу: "daily_auto": true в smu_mock.json.
+    if (![SMUConfig()[@"daily_auto"] boolValue]) return;
     if (done) return;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (!t0) t0 = now;
