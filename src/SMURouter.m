@@ -1708,7 +1708,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                     pt[@"Special"] = list; base[@"Portals"] = pt;
                     NSData *out = [NSJSONSerialization dataWithJSONObject:base options:0 error:nil];
                     if (out) { SMULog(@"   -> GetGameData: добавлено порталов Special: %lu (ответ %lu байт)", (unsigned long)[list count], (unsigned long)out.length); r.body = out; }
-                } else if (!sp) SMULog(@"   -> GetGameData: special_portals.json не найден в smu_server — порталы Special не добавлены");
+                } else if (!sp) SMULog(@"   -> GetGameData: special_portals.json не найден в data_final — порталы Special не добавлены");
                 // Игра разбирает ответ GetGameData из ключа "sections" (корневые ключи она не читает) — дублируем данные туда.
                 // Если рядом лежит полный GameData.json, отдаём его целиком (с нашими LoginReward/Special), иначе — только LoginReward.
                 {
@@ -1720,7 +1720,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         NSMutableDictionary *secs = full ? (NSMutableDictionary *)fullGD : [NSMutableDictionary dictionary];
                         if (!full) {
                             // Неполный "sections" ломает справочники игры (панель зависает на «ЗАГРУЗКА...») — не отдаём его вовсе.
-                            SMULog(@"   -> GetGameData: GameData.json не найден в smu_server — положите туда полный GameData.json, иначе награды за вход не появятся");
+                            SMULog(@"   -> GetGameData: GameData.json не найден в data_final — положите туда полный GameData.json, иначе награды за вход не появятся");
                             return r;
                         }
                         if (loginYears) secs[@"LoginReward"] = loginYears;
@@ -1732,7 +1732,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         // Колбэк GetGameData (0x1007b3828) разбирает "sections" только при флаге успеха; флаг берётся из целого "success" (как у RankUp).
                         root2[@"success"] = @1;
                         NSData *o3 = [NSJSONSerialization dataWithJSONObject:root2 options:0 error:nil];
-                        if (o3) { r.body = o3; SMULog(@"   -> GetGameData: sections добавлен (%@, ответ %lu байт)", full ? @"полный GameData.json" : @"только LoginReward — положите GameData.json в smu_server для полного набора", (unsigned long)o3.length); }
+                        if (o3) { r.body = o3; SMULog(@"   -> GetGameData: sections добавлен (%@, ответ %lu байт)", full ? @"полный GameData.json" : @"только LoginReward — положите GameData.json в data_final для полного набора", (unsigned long)o3.length); }
                     }
                 }
             }

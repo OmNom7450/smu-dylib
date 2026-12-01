@@ -10,8 +10,18 @@ NSString *SMUResourcePath(NSString *fileName) {
     NSBundle *b = [NSBundle mainBundle];
     NSString *name = fileName.stringByDeletingPathExtension;
     NSString *ext = fileName.pathExtension;
-    NSString *p = [b pathForResource:name ofType:ext];
+    // Основная папка ресурсов — data_final (затем корень, затем старая smu_server — для совместимости).
+    NSString *p = [b pathForResource:name ofType:ext inDirectory:@"data_final"];
+    if (!p) p = [b pathForResource:name ofType:ext];
     if (!p) p = [b pathForResource:name ofType:ext inDirectory:@"smu_server"];
+    if (!p) {
+        NSArray *dd = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        NSFileManager *fm = [NSFileManager defaultManager];
+        for (NSString *sub in @[@"data_final", @"smu_server"]) {
+            NSString *c = [[dd.firstObject stringByAppendingPathComponent:sub] stringByAppendingPathComponent:fileName];
+            if (dd.count && [fm fileExistsAtPath:c]) { p = c; break; }
+        }
+    }
     return p;
 }
 
