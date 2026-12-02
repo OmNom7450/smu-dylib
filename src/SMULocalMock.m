@@ -124,8 +124,12 @@ static void SMUDropStubSaves(void) {
 // Однократно: состояние бонуса за сегодня откатывается на «вчера», чтобы награду дня можно было забрать кнопкой и увидеть выдачу.
 static void SMUResetTodayClaimOnce(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    if ([ud boolForKey:@"smu_login_reset_v3"]) return;
-    [ud setBool:YES forKey:@"smu_login_reset_v3"];
+    if ([ud boolForKey:@"smu_login_reset_v4"]) return;
+    [ud setBool:YES forKey:@"smu_login_reset_v4"];
+    // v4: отсчёт наград начинается с 1-й, как маркер в панели игры (игра при запуске показывает маркер на первой карточке).
+    [ud removeObjectForKey:@"smu_loginrewards"]; [ud removeObjectForKey:@"smu_login_ts"]; [ud synchronize];
+    SMULog(@"бонус: отсчёт наград сброшен — первая кнопка выдаст награду №1");
+    if (YES) return;
     NSString *st = [ud stringForKey:@"smu_loginrewards"];
     NSArray *p = [st componentsSeparatedByString:@" "];
     if (p.count != 2) { [ud synchronize]; return; }
