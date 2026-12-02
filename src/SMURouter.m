@@ -723,7 +723,7 @@ static NSDictionary *SMUDailyBonusClaim(NSString **why) {
     BOOL strict = [dbh isKindOfClass:[NSNumber class]] && [dbh doubleValue] > 0;
     BOOL waitMore = strict ? (lastTs > 0 && nowTs < lastTs + [dbh doubleValue] * 3600.0)
                            : (lastTs > 0 && [lastDate isEqualToString:today]);
-    { id rp = SMUConfig()[@"daily_bonus_repeat"]; if (!rp || ([rp isKindOfClass:[NSNumber class]] && [rp boolValue])) waitMore = NO; }  // по умолчанию без дневного замка: кнопка выдаёт следующую награду по порядку  // для проверки: сколько угодно раз в день
+    { id rp = SMUConfig()[@"daily_bonus_repeat"]; if ([rp isKindOfClass:[NSNumber class]] && [rp boolValue]) waitMore = NO; }  // по умолчанию без дневного замка: кнопка выдаёт следующую награду по порядку  // для проверки: сколько угодно раз в день
     if (waitMore) { *why = @"награда за этот день уже получена"; SMULog(@"   -> следующая награда: %@", strict ? @"через заданное число часов после прошлой" : @"со сменой даты (UTC)"); return nil; }
     if (count < 0 || count >= maxDays || count >= (NSInteger)days.count) { *why = @"все награды месяца уже собраны"; return nil; }
     SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);   // поиск адреса баланса в памяти (если ещё не найден)
@@ -781,7 +781,7 @@ static void SMUFixServerClock(void) {
           // (старший бит 0). Пишем только в короткую форму.
             uintptr_t pfl = 0; uint8_t sz = 0xff;
             NSString *want = [[NSUserDefaults standardUserDefaults] stringForKey:@"smu_loginrewards"];
-            id rpt = SMUConfig()[@"daily_bonus_repeat"]; BOOL repeatMode = !rpt || ([rpt isKindOfClass:[NSNumber class]] && [rpt boolValue]);
+            id rpt = SMUConfig()[@"daily_bonus_repeat"]; BOOL repeatMode = [rpt isKindOfClass:[NSNumber class]] && [rpt boolValue];
             NSArray *wp = [want componentsSeparatedByString:@" "];
             if (wp.count == 2 && SMUPtrOK(root) && SMURead(root + 0x960, &pfl, 8) && SMUPtrOK(pfl) && SMURead(pfl + 0x1d8 + 0x17, &sz, 1) && sz < 0x80) {
                 NSString *ds = wp[0];
