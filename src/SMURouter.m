@@ -727,7 +727,8 @@ static NSDictionary *SMUDailyBonusClaim(NSString **why) {
     if (waitMore) { *why = @"награда за этот день уже получена"; SMULog(@"   -> следующая награда: %@", strict ? @"через заданное число часов после прошлой" : @"со сменой даты (UTC)"); return nil; }
     if (count < 0 || count >= maxDays || count >= (NSInteger)days.count) { *why = @"все награды месяца уже собраны"; return nil; }
     SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);   // поиск адреса баланса в памяти (если ещё не найден)
-    if (!gCoinAddr) { *why = @"баланс в памяти ещё не найден"; return nil; }
+    // Баланс в памяти ещё не найден (например, сразу после переустановки, до первого Backup.php): награду всё равно засчитываем,
+    // а ISO-8 / пузырьки откладываем и начисляем, как только адрес найден (SMUApplyPendingRewards).
     [ud setObject:[NSString stringWithFormat:@"%@ %ld", today, (long)(count + 1)] forKey:@"smu_loginrewards"]; [ud setDouble:nowTs forKey:@"smu_login_ts"]; [ud synchronize];
     SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
     NSMutableDictionary *iv = [NSMutableDictionary dictionary];
@@ -763,6 +764,18 @@ static void SMUDailyBonusOnLogin(void) {
 // Серверные часы игры (нужны Паучьим операциям): объект C = [root+0x268], +0x58 «синхронизированы», +0x60 серверное время (мс),
 // +0x68 локальный тик, +0x70 текущее серверное время (мс). Остаток операции = конец - [C+0x70]/1000, а при +0x58 == 0 остаток равен 0
 // и операция завершается сразу. Если синхронизации не было — ставим время вручную и дальше обновляем +0x70 сами.
+// Начисление отложенных наград (ISO-8 / пузырьки), когда адрес баланса в памяти найден.
+static void SMUApplyPendingRewards(void) {
+    if (!gCoinAddr) return;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    for (NSString *pk in @[@"smu_pending_cash", @"smu_pending_coins"]) {
+        NSInteger n = [ud integerForKey:pk]; if (n <= 0) continue;
+        BOOL cash = [pk isEqualToString:@"smu_pending_cash"];
+        NSString *e = SMUAddCurrency(cash, (int32_t)n);
+        [ud removeObjectForKey:pk]; [ud synchronize];
+        SMULog(@"   -> отложенная награда начислена: +%ld %@ (%@)", (long)n, cash ? @"ISO-8" : @"пузырьков", e ?: @"ok");
+    }
+}
 static void SMUFixServerClock(void) {
     static CFAbsoluteTime last = 0, t0 = 0;
     CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
@@ -775,6 +788,7 @@ static void SMUFixServerClock(void) {
         typedef struct { uint64_t a, b, c; } SMUCBig;
         SMUCBig (*getSp)(void) = (SMUCBig (*)(void))(0x10017d4b0 + slide);
         uintptr_t root = (uintptr_t)getSp().a, C = 0; uint8_t sy = 9; uint64_t t60 = 0, t68 = 0, t70 = 0;
+        SMUApplyPendingRewards();
         { // Состояние наград за вход в памяти игры: строка _loginRewards профиля (profile+0x1d8, std::string «ГГГГ-ММ-ДД N»).
           // Документ профиля с сервера игра не разбирает, поэтому без записи в память панель считает награды не полученными
           // (стрелка на 1-й карточке, галочек нет). Раскладка libc++ (arm64): короткая строка — символы с +0, длина в байте +0x17
@@ -1199,6 +1213,12 @@ static void SMUGrantRewardString(NSString *rw, NSMutableDictionary *iv) {
     if ([k isEqualToString:@"coins"] || [k isEqualToString:@"cash"]) {
         BOOL cash = [k isEqualToString:@"cash"];
         NSString *e = SMUAddCurrency(cash, n);
+        if (!gCoinAddr) {
+            NSUserDefaults *pud = [NSUserDefaults standardUserDefaults]; NSString *pk = cash ? @"smu_pending_cash" : @"smu_pending_coins";
+            [pud setInteger:[pud integerForKey:pk] + n forKey:pk]; [pud synchronize];
+            SMULog(@"   -> ежедневный бонус: +%d %@ отложено (баланс в памяти ещё не найден)", n, cash ? @"ISO-8" : @"пузырьков");
+            return;
+        }
         if (!e && gCoinAddr) {
             uintptr_t ca = cash ? gCoinAddr - 4 : gCoinAddr; int32_t now = 0; SMURead(ca, &now, 4); int32_t was = now - n, want = now;
             for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
