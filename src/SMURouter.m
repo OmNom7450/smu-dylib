@@ -775,21 +775,31 @@ static void SMUFixServerClock(void) {
         typedef struct { uint64_t a, b, c; } SMUCBig;
         SMUCBig (*getSp)(void) = (SMUCBig (*)(void))(0x10017d4b0 + slide);
         uintptr_t root = (uintptr_t)getSp().a, C = 0; uint8_t sy = 9; uint64_t t60 = 0, t68 = 0, t70 = 0;
-        { // Состояние наград за вход в памяти игры: строка _loginRewards профиля (profile+0x1d8, std::string, «ГГГГ-ММ-ДД N»).
-          // Документ профиля с сервера игра не разбирает, поэтому без записи в память панель считает награду не полученной
-          // (кнопка «Забрать» не гаснет, игра шлёт запрос снова и снова). Пишем только в короткую (inline) форму строки.
-            uintptr_t pfl = 0; uint8_t b0 = 0xff;
+        { // Состояние наград за вход в памяти игры: строка _loginRewards профиля (profile+0x1d8, std::string «ГГГГ-ММ-ДД N»).
+          // Документ профиля с сервера игра не разбирает, поэтому без записи в память панель считает награды не полученными
+          // (стрелка на 1-й карточке, галочек нет). Раскладка libc++ (arm64): короткая строка — символы с +0, длина в байте +0x17
+          // (старший бит 0). Пишем только в короткую форму.
+            uintptr_t pfl = 0; uint8_t sz = 0xff;
             NSString *want = [[NSUserDefaults standardUserDefaults] stringForKey:@"smu_loginrewards"];
             id rpt = SMUConfig()[@"daily_bonus_repeat"]; BOOL repeatMode = !rpt || ([rpt isKindOfClass:[NSNumber class]] && [rpt boolValue]);
-            if (!repeatMode && want.length >= 12 && want.length <= 22 && [want canBeConvertedToEncoding:NSASCIIStringEncoding] &&
-                SMUPtrOK(root) && SMURead(root + 0x960, &pfl, 8) && SMUPtrOK(pfl) && SMURead(pfl + 0x1d8, &b0, 1) && (b0 & 1) == 0) {
-                const char *w = want.UTF8String; size_t wl = strlen(w); char cur[24] = {0}; size_t cl = b0 >> 1;
-                BOOL same = (cl == wl) && cl <= 22 && SMURead(pfl + 0x1d8 + 1, cur, cl) && memcmp(cur, w, cl) == 0;
+            NSArray *wp = [want componentsSeparatedByString:@" "];
+            if (wp.count == 2 && SMUPtrOK(root) && SMURead(root + 0x960, &pfl, 8) && SMUPtrOK(pfl) && SMURead(pfl + 0x1d8 + 0x17, &sz, 1) && sz < 0x80) {
+                NSString *ds = wp[0];
+                if (repeatMode) { // без дневного замка кнопка должна оставаться активной: дата — вчера (если сегодня не 1-е число)
+                    NSDateFormatter *f = [[NSDateFormatter alloc] init]; f.dateFormat = @"yyyy-MM-dd";
+                    f.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; f.locale = [[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"];
+                    NSString *yd = [f stringFromDate:[NSDate dateWithTimeIntervalSinceNow:-86400.0]];
+                    NSString *td = [f stringFromDate:[NSDate date]];
+                    ds = ([yd hasPrefix:[td substringToIndex:7]]) ? yd : td;
+                }
+                NSString *w2 = [NSString stringWithFormat:@"%@ %@", ds, wp[1]];
+                const char *w = w2.UTF8String; size_t wl = strlen(w); char cur[24] = {0};
+                BOOL same = (sz == wl) && SMURead(pfl + 0x1d8, cur, sz) && memcmp(cur, w, sz) == 0;
                 static int wlog = 0;
-                if (!same) {
-                    uint8_t buf[24] = {0}; buf[0] = (uint8_t)(wl << 1); memcpy(buf + 1, w, wl);
+                if (!same && wl >= 12 && wl <= 22) {
+                    uint8_t buf[24] = {0}; memcpy(buf, w, wl); buf[23] = (uint8_t)wl;
                     memcpy((void *)(pfl + 0x1d8), buf, 24);
-                    if (wlog++ < 10) SMULog(@"   -> _loginRewards в памяти игры: \"%@\" записано (было %zu симв.)", want, cl);
+                    if (wlog++ < 12) SMULog(@"   -> _loginRewards в памяти игры: \"%@\" записано (было %u симв.)", w2, sz);
                 }
             }
         }
