@@ -717,7 +717,13 @@ static NSDictionary *SMUDailyBonusClaim(NSString **why) {
     if (legacy) { lastDate = @""; count = MAX(0, count - 1); }
     if (![lastDate hasPrefix:month]) count = 0;   // новый месяц — сброс собранных наград
     if (![days isKindOfClass:[NSArray class]]) { *why = @"нет данных месяца"; return nil; }
-    if (lastTs > 0 && nowTs < lastTs + 86400.0) { *why = @"награда за этот день уже получена"; SMULog(@"   -> следующая награда через %ld мин", (long)((lastTs + 86400.0 - nowTs) / 60)); return nil; }
+    // Панель игры открывает кнопку «Забрать» по смене календарной даты (UTC), поэтому по умолчанию следующая награда
+    // доступна со сменой даты. Строгие 24 часа — ключ "daily_bonus_hours": 24 в smu_mock.json.
+    id dbh = SMUConfig()[@"daily_bonus_hours"];
+    BOOL strict = [dbh isKindOfClass:[NSNumber class]] && [dbh doubleValue] > 0;
+    BOOL waitMore = strict ? (lastTs > 0 && nowTs < lastTs + [dbh doubleValue] * 3600.0)
+                           : (lastTs > 0 && [lastDate isEqualToString:today]);
+    if (waitMore) { *why = @"награда за этот день уже получена"; SMULog(@"   -> следующая награда: %@", strict ? @"через заданное число часов после прошлой" : @"со сменой даты (UTC)"); return nil; }
     if (count < 0 || count >= maxDays || count >= (NSInteger)days.count) { *why = @"все награды месяца уже собраны"; return nil; }
     SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);   // поиск адреса баланса в памяти (если ещё не найден)
     if (!gCoinAddr) { *why = @"баланс в памяти ещё не найден"; return nil; }
