@@ -775,6 +775,24 @@ static void SMUFixServerClock(void) {
         typedef struct { uint64_t a, b, c; } SMUCBig;
         SMUCBig (*getSp)(void) = (SMUCBig (*)(void))(0x10017d4b0 + slide);
         uintptr_t root = (uintptr_t)getSp().a, C = 0; uint8_t sy = 9; uint64_t t60 = 0, t68 = 0, t70 = 0;
+        { // Состояние наград за вход в памяти игры: строка _loginRewards профиля (profile+0x1d8, std::string, «ГГГГ-ММ-ДД N»).
+          // Документ профиля с сервера игра не разбирает, поэтому без записи в память панель считает награду не полученной
+          // (кнопка «Забрать» не гаснет, игра шлёт запрос снова и снова). Пишем только в короткую (inline) форму строки.
+            uintptr_t pfl = 0; uint8_t b0 = 0xff;
+            NSString *want = [[NSUserDefaults standardUserDefaults] stringForKey:@"smu_loginrewards"];
+            id rpt = SMUConfig()[@"daily_bonus_repeat"]; BOOL repeatMode = [rpt isKindOfClass:[NSNumber class]] && [rpt boolValue];
+            if (!repeatMode && want.length >= 12 && want.length <= 22 && [want canBeConvertedToEncoding:NSASCIIStringEncoding] &&
+                SMUPtrOK(root) && SMURead(root + 0x960, &pfl, 8) && SMUPtrOK(pfl) && SMURead(pfl + 0x1d8, &b0, 1) && (b0 & 1) == 0) {
+                const char *w = want.UTF8String; size_t wl = strlen(w); char cur[24] = {0}; size_t cl = b0 >> 1;
+                BOOL same = (cl == wl) && cl <= 22 && SMURead(pfl + 0x1d8 + 1, cur, cl) && memcmp(cur, w, cl) == 0;
+                static int wlog = 0;
+                if (!same) {
+                    uint8_t buf[24] = {0}; buf[0] = (uint8_t)(wl << 1); memcpy(buf + 1, w, wl);
+                    memcpy((void *)(pfl + 0x1d8), buf, 24);
+                    if (wlog++ < 10) SMULog(@"   -> _loginRewards в памяти игры: \"%@\" записано (было %zu симв.)", want, cl);
+                }
+            }
+        }
         { // Окно «Необходимо обновить игру»: OLSManagerSpider (это и есть root) держит состояние [root+0x3dc] (1 — обязательное, 2 —
           // необязательное обновление) и флаг [root+0x3e1]; UPDATE (0x1005837ec) выставляет их по тексту ответа с "required"
           // (0x100583a00), окно показывает 0x1005849e8. Гасим состояние быстрым таймером на главном потоке, пока оно не показано.
