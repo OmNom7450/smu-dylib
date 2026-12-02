@@ -82,11 +82,39 @@ static void SMUDropGameDataCache(void) {
     if (!n) SMULog(@"кэш GameData: GameData_Hash.json не найден (удалять нечего)");
 }
 
+// Диагностика: что лежит в песочнице игры при старте (сравнить 1-й и 2-й запуск: появившееся между ними
+// состояние и вызывает окно «обновите игру»).
+static void SMUDumpState(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *home = NSHomeDirectory();
+    int n = 0;
+    for (NSString *sub in @[@"Documents", @"Library"]) {
+        NSString *root = [home stringByAppendingPathComponent:sub];
+        NSDirectoryEnumerator *en = [fm enumeratorAtPath:root];
+        NSString *rel;
+        while ((rel = [en nextObject]) && n < 400) {
+            if ([rel containsString:@"Caches/com.apple"] || [rel containsString:@"WebKit"]) continue;
+            NSDictionary *at = [fm attributesOfItemAtPath:[root stringByAppendingPathComponent:rel] error:nil];
+            if ([at.fileType isEqualToString:NSFileTypeDirectory]) continue;
+            SMULog(@"state: %@/%@ %llu B %@", sub, rel, at.fileSize, at.fileModificationDate);
+            n++;
+        }
+    }
+    NSDictionary *d = [[NSUserDefaults standardUserDefaults] dictionaryRepresentation];
+    for (NSString *k in [d.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        if ([k hasPrefix:@"Apple"] || [k hasPrefix:@"NS"] || [k hasPrefix:@"AK"] || [k hasPrefix:@"com.apple"]) continue;
+        NSString *v = [[d[k] description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+        if (v.length > 120) v = [v substringToIndex:120];
+        SMULog(@"defaults: %@ = %@", k, v);
+    }
+}
+
 __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
         SMUDropGameDataCache();
+        SMUDumpState();
         if (!SMUServerStart()) {
             SMULog(@"server did not start; hooks NOT installed (requests go to the network as usual)");
             return;
