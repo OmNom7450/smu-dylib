@@ -723,6 +723,7 @@ static NSDictionary *SMUDailyBonusClaim(NSString **why) {
     BOOL strict = [dbh isKindOfClass:[NSNumber class]] && [dbh doubleValue] > 0;
     BOOL waitMore = strict ? (lastTs > 0 && nowTs < lastTs + [dbh doubleValue] * 3600.0)
                            : (lastTs > 0 && [lastDate isEqualToString:today]);
+    { id rp = SMUConfig()[@"daily_bonus_repeat"]; if ([rp isKindOfClass:[NSNumber class]] && [rp boolValue]) waitMore = NO; }  // для проверки: сколько угодно раз в день
     if (waitMore) { *why = @"награда за этот день уже получена"; SMULog(@"   -> следующая награда: %@", strict ? @"через заданное число часов после прошлой" : @"со сменой даты (UTC)"); return nil; }
     if (count < 0 || count >= maxDays || count >= (NSInteger)days.count) { *why = @"все награды месяца уже собраны"; return nil; }
     SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);   // поиск адреса баланса в памяти (если ещё не найден)
@@ -774,6 +775,25 @@ static void SMUFixServerClock(void) {
         typedef struct { uint64_t a, b, c; } SMUCBig;
         SMUCBig (*getSp)(void) = (SMUCBig (*)(void))(0x10017d4b0 + slide);
         uintptr_t root = (uintptr_t)getSp().a, C = 0; uint8_t sy = 9; uint64_t t60 = 0, t68 = 0, t70 = 0;
+        { // Окно «Необходимо обновить игру»: OLSManagerSpider (это и есть root) держит состояние [root+0x3dc] (1 — обязательное, 2 —
+          // необязательное обновление) и флаг [root+0x3e1]; UPDATE (0x1005837ec) выставляет их по тексту ответа с "required"
+          // (0x100583a00), окно показывает 0x1005849e8. Гасим состояние быстрым таймером на главном потоке, пока оно не показано.
+            static dispatch_source_t updTimer = nil; static int updLog = 0;
+            if (!updTimer && SMUPtrOK(root)) {
+                updTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+                dispatch_source_set_timer(updTimer, DISPATCH_TIME_NOW, 8 * NSEC_PER_MSEC, 2 * NSEC_PER_MSEC);
+                uintptr_t rt = root;
+                dispatch_source_set_event_handler(updTimer, ^{
+                    int32_t st = 0;
+                    if (SMURead(rt + 0x3dc, &st, 4) && (st == 1 || st == 2)) {
+                        *(int32_t *)(rt + 0x3dc) = 0; *(uint8_t *)(rt + 0x3e1) = 0;
+                        if (updLog++ < 20) SMULog(@"   -> окно обновления игры подавлено (состояние было %d)", st);
+                    }
+                });
+                dispatch_resume(updTimer);
+                SMULog(@"   -> защита от окна «обновить игру» включена (root=0x%lx)", (unsigned long)rt);
+            }
+        }
         static BOOL ours = NO; static int dg = 0, bad = 0;
         { // Диагностика: сколько дней наград за вход игра разобрала из GameData.LoginReward (менеджер X+0x3a0, вектор [+8,+0x10), элемент 0x28 байт)
             uintptr_t X = 0, vb = 0, ve = 0; static long lastN = -2; static int lg = 0;
