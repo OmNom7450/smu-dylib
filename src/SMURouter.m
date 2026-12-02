@@ -1206,6 +1206,40 @@ static uintptr_t SMUConsumableCountAddr(NSString *name) {
 // Уровень усиления в памяти игры: менеджер 0x1003d7444, поиск по имени 0x1006dbc04(mgr, std::string*) -> shared_ptr {obj, ctrl};
 // уровень — int32 по obj+0 (геттер 0x1005e4754). Имена: Powerup_Hammer / _Magneto / _Shield / _StatsMultiplier.
 // Выдача одной награды вида "cash:N" / "coins:N" / "Consumable_X:N" (Portal_* пока только в лог). Значения в памяти страхуются от отката в 2/5/9 с.
+static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount);
+// Поиск определения портала по Name в GameData.json (Portals/*/…, в том числе Special и Vip).
+static NSDictionary *SMUFindPortalDef(id o, NSString *name) {
+    if ([o isKindOfClass:[NSDictionary class]]) {
+        if ([o[@"Name"] isEqualToString:name] && o[@"RewardObject"]) return o;
+        for (id v in [o allValues]) { NSDictionary *r = SMUFindPortalDef(v, name); if (r) return r; }
+    } else if ([o isKindOfClass:[NSArray class]]) {
+        for (id v in o) { NSDictionary *r = SMUFindPortalDef(v, name); if (r) return r; }
+    }
+    return nil;
+}
+// Награда-портал из ежедневного бонуса ("Portal_X:N"): N раз открываем портал по его таблице из GameData.json —
+// по одному взвешенному выбору из каждой непустой группы RewardObject; костюм выдаётся тем же путём, что и при открытии портала.
+// OpenPortal.php и SMUGrantCostumeNow не изменяются, вызывается только готовая обёртка SMUGrantCostumeInGame.
+static void SMUGrantPortalReward(NSString *pname, int32_t n) {
+    static id gd = nil; if (!gd) { NSData *d = SMULoadResource(@"GameData.json"); gd = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : @0; }
+    NSDictionary *def = [gd isKindOfClass:[NSDictionary class]] ? SMUFindPortalDef(gd[@"Portals"] ?: gd, pname) : nil;
+    NSArray *groups = [def[@"RewardObject"] isKindOfClass:[NSArray class]] ? def[@"RewardObject"] : nil;
+    if (!groups) { SMULog(@"   -> ежедневный бонус: портал %@ не найден в GameData.json (положите его в data_final) — пропущен", pname); return; }
+    for (int32_t i = 0; i < MAX(n, 1); i++) {
+        for (id g in groups) {
+            if (![g isKindOfClass:[NSArray class]] || [g count] == 0) continue;
+            double tot = 0; for (NSArray *e in g) tot += [e[1] doubleValue];
+            double r = ((double)arc4random() / (double)UINT32_MAX) * tot, acc = 0; NSString *pick = nil;
+            for (NSArray *e in g) { acc += [e[1] doubleValue]; pick = e[0]; if (r <= acc) break; }
+            NSArray *pp = [pick componentsSeparatedByString:@":"];
+            if (pp.count != 2) continue;
+            NSInteger cnt = [pp[1] integerValue];
+            SMULog(@"   -> ежедневный бонус: портал %@ -> %@ x%ld", pname, pp[0], (long)cnt);
+            NSString *e = SMUGrantCostumeInGame(pp[0], cnt);
+            if (e) SMULog(@"   -> ежедневный бонус: выдача %@ не удалась: %@", pp[0], e);
+        }
+    }
+}
 static void SMUGrantRewardString(NSString *rw, NSMutableDictionary *iv) {
     NSArray *pr = [rw componentsSeparatedByString:@":"];
     if (pr.count != 2) return;
@@ -1239,6 +1273,8 @@ static void SMUGrantRewardString(NSString *rw, NSMutableDictionary *iv) {
                 });
             }
         } else SMULog(@"   -> ежедневный бонус: %@ — счётчик в памяти не найден", k);
+    } else if ([k hasPrefix:@"Portal_"]) {
+        SMUGrantPortalReward(k, n);
     } else SMULog(@"   -> ежедневный бонус: награда %@ не поддерживается (пропущена)", rw);
 }
 
