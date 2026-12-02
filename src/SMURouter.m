@@ -2035,6 +2035,15 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]];
                 return SMUPortalResponseRaw(e);
             }
+            if (!iv && [why isEqualToString:@"награда за этот день уже получена"]) {
+                // Отказ (success:0) игра воспринимает как ошибку и повторяет запрос десятки раз, кнопка остаётся. Отвечаем успехом
+                // без новой награды: только текущие балансы — игра закрывает получение, повторы прекращаются.
+                int32_t lc = 0, lca = 0; NSMutableDictionary *inv = [NSMutableDictionary dictionary];
+                if (gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) { inv[@"coins"] = @(lc); inv[@"cash"] = @(lca); }
+                SMULog(@"   -> ежедневный бонус: уже получен сегодня — отвечаю success:1 без новой награды");
+                rv[@"inventory"] = inv;
+                return SMUPortalResponseRaw(rv);
+            }
             if (!iv) { SMULog(@"   -> ежедневный бонус: %@", why); NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}]; if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]]; return SMUPortalResponseRaw(e); }
             rv[@"inventory"] = iv;
             return SMUPortalResponseRaw(rv);
