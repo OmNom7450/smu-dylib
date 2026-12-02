@@ -109,11 +109,24 @@ static void SMUDumpState(void) {
     }
 }
 
+// Файлы Documents/GameSave.dat и backupSaveFile.dat, записанные игрой из нашей JSON-заглушки (старые сборки), удаляем.
+static void SMUDropStubSaves(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *n in @[@"GameSave.dat", @"backupSaveFile.dat"]) {
+        NSString *path = [[NSHomeDirectory() stringByAppendingPathComponent:@"Documents"] stringByAppendingPathComponent:n];
+        NSData *d = [NSData dataWithContentsOfFile:path];
+        if (d.length > 0 && d.length < 400 && ((const char *)d.bytes)[0] == '{') {
+            if ([fm removeItemAtPath:path error:nil]) SMULog(@"сохранение-заглушка удалено: %@ (%lu B)", n, (unsigned long)d.length);
+        }
+    }
+}
+
 __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
         SMUDropGameDataCache();
+        SMUDropStubSaves();
         SMUDumpState();
         if (!SMUServerStart()) {
             SMULog(@"server did not start; hooks NOT installed (requests go to the network as usual)");

@@ -1390,10 +1390,6 @@ static SMUResponse *SMUPortalReply(NSDictionary *preq, NSDictionary *doc, NSDict
     return SMUPortalResponseRaw(o);
 }
 static SMUResponse *SMUPortalResponseRaw(id obj) {
-    // Версия игры — в каждом портальном ответе (одного раза при входе мало).
-    if ([obj isKindOfClass:[NSDictionary class]] && !obj[@"GameVersion"]) {
-        NSMutableDictionary *gv = [obj mutableCopy]; gv[@"GameVersion"] = @"4.6.0"; obj = gv;
-    }
     NSData *j = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
     id m = SMUConfig()[@"portal_resp_mode"];
     NSInteger mode = [m isKindOfClass:[NSNumber class]] ? [m integerValue] : 0;
@@ -1557,6 +1553,13 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     }
     // Авторизация Gaia (Janus): GET .../authenticate?password=... и POST .../authorize (OAuth2 password grant).
     // Формат ответа угадан по стандартному OAuth2; реальный формат игры проверяется по логу.
+    // Облачное сохранение Gaia: пустая JSON-заглушка скачивалась игрой как «сохранение» и записывалась в
+    // Documents/GameSave.dat; со второго запуска игра разбирала этот мусор (отсюда окно «обновите игру»).
+    // Сохранения на сервере нет — отвечаем 404, игра ничего не пишет и играет с локальными данными.
+    if ([lp hasPrefix:@"/storage/data/me/gamesave"] && [method caseInsensitiveCompare:@"GET"] == NSOrderedSame) {
+        SMULog(@"   -> GameSave.dat: облачного сохранения нет -> 404");
+        return SMUMakeResponse(404, @"text/plain; charset=utf-8", [NSData data]);
+    }
     // Социальные запросы Gaia: пустая заглушка-объект читалась игрой как заявка в друзья от 1970 года (во «Входящих»),
     // а ответ на её принятие/отклонение вызывал окно «обновите игру». Отдаём пустые списки.
     if ([lp hasPrefix:@"/social/accounts/me/requests"] || [lp hasPrefix:@"/social/accounts/me/connections"]) {
