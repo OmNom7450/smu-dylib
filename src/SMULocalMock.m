@@ -121,12 +121,34 @@ static void SMUDropStubSaves(void) {
     }
 }
 
+// Однократно: состояние бонуса за сегодня откатывается на «вчера», чтобы награду дня можно было забрать кнопкой и увидеть выдачу.
+static void SMUResetTodayClaimOnce(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if ([ud boolForKey:@"smu_login_reset_v3"]) return;
+    [ud setBool:YES forKey:@"smu_login_reset_v3"];
+    NSString *st = [ud stringForKey:@"smu_loginrewards"];
+    NSArray *p = [st componentsSeparatedByString:@" "];
+    if (p.count != 2) { [ud synchronize]; return; }
+    NSDateFormatter *f = [[NSDateFormatter alloc] init];
+    f.dateFormat = @"yyyy-MM-dd"; f.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; f.locale = [[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"];
+    NSString *today = [f stringFromDate:[NSDate date]];
+    long n = [p[1] integerValue];
+    if ([p[0] isEqualToString:today] && n >= 1) {
+        NSDate *yd = [NSDate dateWithTimeIntervalSinceNow:-86400.0];
+        [ud setObject:[NSString stringWithFormat:@"%@ %ld", [f stringFromDate:yd], n - 1] forKey:@"smu_loginrewards"];
+        [ud setDouble:[yd timeIntervalSince1970] forKey:@"smu_login_ts"];
+        SMULog(@"бонус: награда за сегодня откатана на вчера (один раз), можно забрать кнопкой: день %ld", n);
+    }
+    [ud synchronize];
+}
+
 __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
         SMUDropGameDataCache();
         SMUDropStubSaves();
+        SMUResetTodayClaimOnce();
         SMUDumpState();
         if (!SMUServerStart()) {
             SMULog(@"server did not start; hooks NOT installed (requests go to the network as usual)");
