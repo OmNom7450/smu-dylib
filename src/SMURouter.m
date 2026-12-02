@@ -695,123 +695,41 @@ static NSCalendar *SMUUTCCalendar(void) {
 }
 static NSDictionary *SMUDailyBonusClaim(NSString **why) {
     static NSDictionary *bonus = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSData *data = [kSMUDailyBonusJSON dataUsingEncoding:NSUTF8StringEncoding];
-        if (data) {
-            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if ([obj isKindOfClass:[NSDictionary class]]) {
-                bonus = obj;
-            }
-        }
-    });
-
-    if (!bonus) {
-        if (why) *why = @"ошибка парсинга JSON наград";
-        return nil;
-    }
-
-    NSDate *now = [NSDate date];
-    double nowTs = [now timeIntervalSince1970];
-
-    NSCalendar *cal = SMUUTCCalendar();
-    NSDateComponents *dc = [cal components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:now];
+    if (!bonus) bonus = [NSJSONSerialization JSONObjectWithData:[kSMUDailyBonusJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    NSDateComponents *dc = [SMUUTCCalendar() components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:[NSDate date]];
     NSInteger y = dc.year, mo = dc.month, day = dc.day;
-
     static const int mdays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     BOOL leap = ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0));
     NSInteger maxDays = (mo == 2) ? (leap ? 29 : 28) : mdays[mo - 1];
-
     NSArray *days = bonus[[NSString stringWithFormat:@"%ld", (long)mo]];
-    if (![days isKindOfClass:[NSArray class]]) {
-        if (why) *why = @"нет данных месяца";
-        return nil;
-    }
-
     NSString *today = [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)y, (long)mo, (long)day];
     NSString *month = [today substringToIndex:7];
-
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    // Состояние _loginRewards = "ГГГГ-ММ-ДД N": дата последнего получения и число собранных наград в этом месяце.
     NSString *st = [ud stringForKey:@"smu_loginrewards"] ?: @"";
     NSArray *sp = [st componentsSeparatedByString:@" "];
-    NSString *lastDate = (sp.count == 2) ? sp[0] : @"";
-    NSInteger count = (sp.count == 2) ? MAX(0, [sp[1] integerValue]) : 0;
-
-    // Если дата в _loginRewards относится к текущему дню — награда уже забрана сегодня.
-    // Блокировка действует до начала следующего календарного дня (00:00 UTC следующего дня).
-    if ([lastDate isEqualToString:today]) {
-        NSDateComponents *nextDayComps = [[NSDateComponents alloc] init];
-        nextDayComps.year = y;
-        nextDayComps.month = mo;
-        nextDayComps.day = day + 1;
-        nextDayComps.hour = 0;
-        nextDayComps.minute = 0;
-        nextDayComps.second = 0;
-        NSDate *nextResetDate = [cal dateFromComponents:nextDayComps];
-        NSTimeInterval secLeft = nextResetDate ? MAX(0.0, [nextResetDate timeIntervalSinceDate:now]) : 0.0;
-
-        if (why) *why = @"награда за этот день уже получена";
-        SMULog(@"   -> следующая награда через %ld мин (в 00:00 UTC следующего дня)", (long)(secLeft / 60.0));
-        return nil;
-    }
-
-    // Если начался новый месяц, счётчик собранных наград месяца сбрасывается в 0.
-    if (![lastDate hasPrefix:month]) {
-        count = 0;
-    }
-
-    NSInteger availableDays = MIN(maxDays, (NSInteger)days.count);
-    if (count < 0 || count >= availableDays) {
-        if (why) *why = @"все награды месяца уже собраны";
-        return nil;
-    }
-
-    id dayRewards = days[count];
-    if (![dayRewards isKindOfClass:[NSArray class]] && ![dayRewards isKindOfClass:[NSString class]]) {
-        if (why) *why = @"некорректный формат награды дня";
-        return nil;
-    }
-
-    SMULoadBackupIfNeeded();
-    SMUAddCurrency(YES, 0);
-    if (!gCoinAddr) {
-        SMULog(@"   -> предупреждение: gCoinAddr не найден, начисляем через профиль/бэкап");
-    }
-
+    NSString *lastDate = sp.count == 2 ? sp[0] : @"";
+    NSInteger count = sp.count == 2 ? MAX(0, [sp[1] integerValue]) : 0;
+    // Разблокировка следующей награды — через 24 часа после предыдущего получения (метка времени smu_login_ts).
+    // Старое состояние без метки (автовыдача прошлых версий) считаем не полученным: награду можно забрать кнопкой.
+    double lastTs = [ud doubleForKey:@"smu_login_ts"], nowTs = [[NSDate date] timeIntervalSince1970];
+    BOOL legacy = (lastTs <= 0 && st.length > 0);
+    if (legacy) { lastDate = @""; count = MAX(0, count - 1); }
+    if (![lastDate hasPrefix:month]) count = 0;   // новый месяц — сброс собранных наград
+    if (![days isKindOfClass:[NSArray class]]) { *why = @"нет данных месяца"; return nil; }
+    if (lastTs > 0 && nowTs < lastTs + 86400.0) { *why = @"награда за этот день уже получена"; SMULog(@"   -> следующая награда через %ld мин", (long)((lastTs + 86400.0 - nowTs) / 60)); return nil; }
+    if (count < 0 || count >= maxDays || count >= (NSInteger)days.count) { *why = @"все награды месяца уже собраны"; return nil; }
+    SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);   // поиск адреса баланса в памяти (если ещё не найден)
+    if (!gCoinAddr) { *why = @"баланс в памяти ещё не найден"; return nil; }
+    [ud setObject:[NSString stringWithFormat:@"%@ %ld", today, (long)(count + 1)] forKey:@"smu_loginrewards"]; [ud setDouble:nowTs forKey:@"smu_login_ts"]; [ud synchronize];
+    SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
     NSMutableDictionary *iv = [NSMutableDictionary dictionary];
-    if ([dayRewards isKindOfClass:[NSArray class]]) {
-        for (id item in dayRewards) {
-            if ([item isKindOfClass:[NSString class]]) {
-                SMUGrantRewardString(item, iv);
-            }
-        }
-    } else {
-        SMUGrantRewardString(dayRewards, iv);
-    }
-
-    NSInteger nextCount = count + 1;
-    NSString *nextState = [NSString stringWithFormat:@"%@ %ld", today, (long)nextCount];
-    [ud setObject:nextState forKey:@"smu_loginrewards"];
-    [ud setDouble:nowTs forKey:@"smu_login_ts"];
-    [ud synchronize];
-
+    for (NSString *rw in days[count]) SMUGrantRewardString(rw, iv);
     int32_t lc = 0, lca = 0;
-    BOOL hasMemBalance = (gCoinAddr != 0 &&
-                          SMURead((uintptr_t)gCoinAddr, &lc, 4) &&
-                          SMURead((uintptr_t)gCoinAddr - 4, &lca, 4));
-
+    if (gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) { iv[@"coins"] = @(lc); iv[@"cash"] = @(lca); }
     NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
-    if (bp) {
-        if (hasMemBalance) {
-            bp[@"Coins"] = @(lc);
-            bp[@"Cash"] = @(lca);
-        }
-        bp[@"_loginRewards"] = nextState;
-        SMUSaveBackup();
-    }
-
-    SMULog(@"   -> ежедневный бонус %@: награда №%ld из %ld (_loginRewards=\"%@\"), %@",
-           today, (long)nextCount, (long)availableDays, nextState, dayRewards);
+    if (bp && iv[@"coins"]) { bp[@"Coins"] = iv[@"coins"]; bp[@"Cash"] = iv[@"cash"]; SMUSaveBackup(); }
+    SMULog(@"   -> ежедневный бонус %@: награда №%ld из %ld (_loginRewards=\"%@ %ld\"), %@", today, (long)(count + 1), (long)maxDays, today, (long)(count + 1), days[count]);
     return iv;
 }
 
@@ -1446,6 +1364,7 @@ static SMUResponse *SMUPortalReply(NSDictionary *preq, NSDictionary *doc, NSDict
         // srequestID в ответе — МАССИВ id обработанных запросов (разбор 0x1005a796c: перебор элементов и подтверждение
         // каждого запроса в очереди клиента). Скаляр игра игнорировала, и запрос оставался неподтверждённым.
         if (preq[@"srequestID"]) l[@"srequestID"] = @[preq[@"srequestID"]];
+        l[@"GameVersion"] = @"4.6.0";
         return SMUPortalResponseRaw(l);
     }
     NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:extra ?: @{}];
@@ -1504,71 +1423,11 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
 
 @implementation SMURouter
 
-static NSString *SMUCurrentClientVersionString(void) {
-    NSString *bundleVer = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-    return bundleVer.length ? bundleVer : @"4.6.0c";
-}
-
-static NSString *SMUBuildClientID(NSDictionary *preq, NSString *verStr) {
-    NSString *cid = [preq[@"client_id"] isKindOfClass:[NSString class]] ? preq[@"client_id"] : nil;
-    if (cid.length >= 8) {
-        NSArray *parts = [cid componentsSeparatedByString:@":"];
-        if (parts.count >= 5) {
-            NSMutableArray *updated = [parts mutableCopy];
-            updated[2] = verStr;
-            return [updated componentsJoinedByString:@":"];
-        }
-        return cid;
-    }
-    return [NSString stringWithFormat:@"1765:53919:%@:ios:appstore", verStr];
-}
-
-static void SMUSyncClientVersion(NSDictionary *preq, NSMutableDictionary *secs, BOOL logDetails) {
-    NSString *verStr = SMUCurrentClientVersionString();
-    NSString *cid = SMUBuildClientID(preq, verStr);
-
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    if (![[ud stringForKey:@"smu_last_game_version"] isEqualToString:verStr]) {
-        [ud setObject:verStr forKey:@"smu_last_game_version"];
-        [ud setObject:cid forKey:@"smu_last_client_id"];
-        [ud synchronize];
-    }
-
-    if ([gSMUBackup isKindOfClass:[NSMutableDictionary class]]) {
-        NSMutableDictionary *prof = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
-        if (prof && ![[prof[@"GameVersion"] description] isEqualToString:verStr]) {
-            prof[@"GameVersion"] = verStr;
-            SMUSaveBackup();
-        }
-    }
-
-    if ([secs isKindOfClass:[NSMutableDictionary class]]) {
-        NSMutableDictionary *vobj = [secs[@"Version"] isKindOfClass:[NSDictionary class]]
-            ? [secs[@"Version"] mutableCopy]
-            : [NSMutableDictionary dictionary];
-        vobj[@"Version"] = cid;
-        vobj[@"GameVersion"] = verStr;
-        secs[@"Version"] = vobj;
-    }
-
-    if (logDetails) {
-        SMULog(@"   -> Version sync: Version -> %@ (GameVersion=%@)", cid, verStr);
-    }
-}
-
 + (SMUResponse *)responseForMethod:(NSString *)method
                               path:(NSString *)path
                              query:(NSString *)query
                               body:(NSData *)body {
     SMUReportPreviousCrash();
-    {
-        NSDictionary *reqParams = [path.lowercaseString containsString:@"/api/v"] ? SMUDecodePortalBody(body, query) : nil;
-        static NSString *loggedVerSession = nil;
-        NSString *curVer = SMUCurrentClientVersionString();
-        BOOL shouldLog = ![loggedVerSession isEqualToString:curVer];
-        if (shouldLog) loggedVerSession = curVer;
-        SMUSyncClientVersion(reqParams, nil, shouldLog);
-    }
     SMUDailyResetTick();
     SMUFixTimerPortals();
     SMUFixServerClock();
@@ -1779,7 +1638,8 @@ static void SMUSyncClientVersion(NSDictionary *preq, NSMutableDictionary *secs, 
             // Глубокая изменяемая копия состояния игрока для проверки апгрейдов.
             NSData *bd = [NSJSONSerialization dataWithJSONObject:preq[@"data"] options:0 error:nil];
             gSMUBackup = bd ? [NSJSONSerialization JSONObjectWithData:bd options:NSJSONReadingMutableContainers error:nil] : nil;
-            SMULog(@"   -> backup stored: coins=%@", gSMUBackup[@"Profile"][@"Coins"]);
+            gSMUBackup[@"GameVersion"] = @"4.6.0";
+                        SMULog(@"   -> backup stored: coins=%@", gSMUBackup[@"Profile"][@"Coins"]);
             SMUSaveBackup();
             SMUSyncBalances();
             // Ответ без success=1 игра считает ошибкой синхронизации (возможное «обновите игру»): отдаём успех.
@@ -1916,15 +1776,19 @@ static void SMUSyncClientVersion(NSDictionary *preq, NSMutableDictionary *secs, 
                             return r;
                         }
                         if (loginYears) secs[@"LoginReward"] = loginYears;
-                        // Версия данных должна совпадать с версией клиента, иначе игра показывает «Требуется обновиться до последней версии».
+                        // Версия данных должна совпадать с версией клиента (4.6.0c), иначе игра показывает «Требуется обновиться до последней версии».
                         {
-                            SMUSyncClientVersion(preq, secs, full);
+                            NSString *cid = [preq[@"client_id"] isKindOfClass:[NSString class]] ? preq[@"client_id"] : nil;
+                            if (cid.length < 8) cid = @"1765:53919:4.6.0c:ios:appstore";
+                            if (full) SMULog(@"   -> GetGameData: Version в GameData.json был %@ -> %@", secs[@"Version"], cid);
+                            secs[@"Version"] = @{@"Version": cid};
                         }
                         if (full && [list isKindOfClass:[NSArray class]]) {
                             NSMutableDictionary *pt2 = [secs[@"Portals"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"Portals"] : [NSMutableDictionary dictionary];
                             pt2[@"Special"] = list; secs[@"Portals"] = pt2;
                         }
                         root2[@"sections"] = secs;
+    root2[@"GameVersion"] = @"4.6.0";   // версия игры (как в Backup игры); Version/Version в секциях — полная строка сборки
                         // Колбэк GetGameData (0x1007b3828) разбирает "sections" только при флаге успеха; флаг берётся из целого "success" (как у RankUp).
                         root2[@"success"] = @1;
                         NSData *o3 = [NSJSONSerialization dataWithJSONObject:root2 options:0 error:nil];
