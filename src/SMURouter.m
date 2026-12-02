@@ -1390,6 +1390,10 @@ static SMUResponse *SMUPortalReply(NSDictionary *preq, NSDictionary *doc, NSDict
     return SMUPortalResponseRaw(o);
 }
 static SMUResponse *SMUPortalResponseRaw(id obj) {
+    // Версия игры — в каждом портальном ответе (одного раза при входе мало).
+    if ([obj isKindOfClass:[NSDictionary class]] && !obj[@"GameVersion"]) {
+        NSMutableDictionary *gv = [obj mutableCopy]; gv[@"GameVersion"] = @"4.6.0"; obj = gv;
+    }
     NSData *j = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
     id m = SMUConfig()[@"portal_resp_mode"];
     NSInteger mode = [m isKindOfClass:[NSNumber class]] ? [m integerValue] : 0;
