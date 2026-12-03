@@ -955,7 +955,9 @@ static void SMUFixTimerPortals(void) {
                     if (![dumped containsObject:[NSString stringWithFormat:@"n%d:%@", vi, name]] && vecCnt[vi] < 400) {
                         [dumped addObject:[NSString stringWithFormat:@"n%d:%@", vi, name]]; vecCnt[vi]++;
                         if ([name hasPrefix:@"Portal_"] && ![name hasPrefix:@"Portal_Event_"]) [allNames[vi] appendFormat:@"%@ ", name];
-                        if (vecCnt[vi] == 1 || vecCnt[vi] % 100 == 0) SMULog(@"   -> портал-вектор %d: уже %d имён; не-Event: %@", vi, vecCnt[vi], allNames[vi]);
+                        [allNames[vi] appendFormat:@"%@ ", name];
+                        if (el + 16 >= e) { static BOOL sumDone[2]; if (!sumDone[vi]) { sumDone[vi] = YES; SMULog(@"   -> ВЕКТОР %d итого: элементов в векторе %lu, различных имён %d: %@", vi, (unsigned long)((e - b) / 16), vecCnt[vi], allNames[vi]); } }
+                        if (NO) SMULog(@"   -> портал-вектор %d: уже %d имён; не-Event: %@", vi, vecCnt[vi], allNames[vi]);
                     }
                 }
                 if ([name hasPrefix:@"Portal_Vip"]) {
