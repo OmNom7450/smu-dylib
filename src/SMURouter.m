@@ -1911,7 +1911,9 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             for (NSDictionary *ep in ([extra isKindOfClass:[NSArray class]] ? extra : @[])) {
                                 BOOL have = NO;
                                 for (NSDictionary *x in spx) { if ([x isKindOfClass:[NSDictionary class]] && [x[@"Name"] isEqualToString:ep[@"Name"]]) { have = YES; break; } }
-                                if (!have) { [spx addObject:ep]; added++; }
+                                if (have || SMUPortalVoucherCount(ep[@"Name"]) <= 0) continue;   // показываем только порталы, на которые есть ваучер
+                                NSMutableDictionary *epm = [NSMutableDictionary dictionaryWithDictionary:ep]; epm[@"Priority"] = @(9000);
+                                [spx addObject:epm]; added++;
                             }
                             if (added) { ptx[@"Special"] = spx; secs[@"Portals"] = ptx; SMULog(@"   -> GetGameData: в Special добавлено порталов Uncommon/Rare/Epic: %ld", (long)added); }
                         }
