@@ -938,6 +938,26 @@ static void SMUFixTimerPortals(void) {
                 void *nm = getName((void *)I);
                 if (!SMUPtrOK((uintptr_t)nm)) continue;
                 NSString *name = SMUReadStdString((uintptr_t)nm);
+                {   // ДИАГНОСТИКА: дамп полей определения портала (I) и записи (H) — сравниваем видимые порталы в «Специальный» и невидимые.
+                    static NSMutableSet *dumped; if (!dumped) dumped = [NSMutableSet set];
+                    static int vecCnt[2]; static NSMutableString *allNames[2];
+                    if (!allNames[vi]) allNames[vi] = [NSMutableString string];
+                    NSArray *want = @[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic", @"Portal_Special_01", @"Portal_Special_02", @"Portal_Timer_00", @"Portal_Mystery", @"Portal_Unlimited_01", @"Portal_Standard_00", @"Portal_Vip_Silver", @"Portal_Event_01"];
+                    if ([want containsObject:name] && ![dumped containsObject:name]) {
+                        [dumped addObject:name];
+                        NSMutableString *d = [NSMutableString string];
+                        for (int o = 0; o < 0x170; o += 8) { uint64_t w = 0; if (SMURead(I + o, &w, 8)) [d appendFormat:@"%x:%llx ", o, w]; }
+                        SMULog(@"   -> DUMP I %@ vec=%d I=0x%lx: %@", name, vi, (unsigned long)I, d);
+                        NSMutableString *dh = [NSMutableString string];
+                        for (int o = 0; o < 0x40; o += 8) { uint64_t w = 0; if (SMURead(H + o, &w, 8)) [dh appendFormat:@"%x:%llx ", o, w]; }
+                        SMULog(@"   -> DUMP H %@ vec=%d H=0x%lx: %@", name, vi, (unsigned long)H, dh); SMULogFlush();
+                    }
+                    if (![dumped containsObject:[NSString stringWithFormat:@"n%d:%@", vi, name]] && vecCnt[vi] < 400) {
+                        [dumped addObject:[NSString stringWithFormat:@"n%d:%@", vi, name]]; vecCnt[vi]++;
+                        if ([name hasPrefix:@"Portal_"] && ![name hasPrefix:@"Portal_Event_"]) [allNames[vi] appendFormat:@"%@ ", name];
+                        if (vecCnt[vi] == 1 || vecCnt[vi] % 100 == 0) SMULog(@"   -> портал-вектор %d: уже %d имён; не-Event: %@", vi, vecCnt[vi], allNames[vi]);
+                    }
+                }
                 if ([name hasPrefix:@"Portal_Vip"]) {
                     // VIP-порталы: экран (0x100798xxx) блокирует кнопку, если у определения стоит флаг «только платящим» (байт I+0xc8, геттер 0x10018a638)
                     // и пользователь не платящий (is_pau == 0, см. 0x10039e0c0). Снимаем флаг у самих определений VIP-порталов.
