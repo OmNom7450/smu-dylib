@@ -79,10 +79,18 @@
     @synchronized (self) { return [_inventory copy]; }
 }
 
+// inventory для ответов игре: баланс (coins, cash, keys, lootbox_*) + порталы-награды "Portal_Uncommon": 1, "Portal_Rare", "Portal_Epic", "Portal_Vip_Silver" (ваучеры).
+- (NSDictionary *)inventoryWithPortals {
+    NSMutableDictionary *inv = [NSMutableDictionary dictionaryWithDictionary:_inventory];
+    NSDictionary *v = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"smu_portal_vouchers"];
+    for (NSString *k in v) { NSInteger c = [v[k] integerValue]; if (c > 0) inv[k] = @(c); }
+    return inv;
+}
+
 - (NSDictionary *)startDocumentConsumingMail:(BOOL)consume {
     @synchronized (self) {
         NSMutableDictionary *m = [NSMutableDictionary dictionaryWithDictionary:_start];
-        m[@"inventory"] = [_inventory copy];
+        m[@"inventory"] = [self inventoryWithPortals];
         // VIP-порталы открываются по тратам игрока: всегда отдаём total_spent = 1.99 и total_transactions = 1.
         m[@"total_spent"] = @1.99; m[@"total_transactions"] = @1;
         { // Ежедневный бонус: "_loginRewards" = "ГГГГ-ММ-ДД N" (дата последнего получения, число собранных наград); в новом месяце N = 0.
@@ -149,7 +157,7 @@
             [self save];
             SMULog(@"purchase %@ OK (dynamic price, game decides)", itemId);
             return @{@"ok": @YES, @"price": @0, @"currency": e[@"currency"] ?: @"coins",
-                     @"balance": _inventory[e[@"currency"] ?: @"coins"] ?: @0, @"inventory": [_inventory copy]};
+                     @"balance": _inventory[e[@"currency"] ?: @"coins"] ?: @0, @"inventory": [self inventoryWithPortals]};
         }
         long long amount = [e[@"amount"] longLongValue];
         NSString *cur = [e[@"currency"] isKindOfClass:[NSString class]] ? e[@"currency"] : @"";
@@ -157,20 +165,20 @@
         if (bal < amount) {
             SMULog(@"purchase %@ DENIED: need %lld %@, have %lld", itemId, amount, cur, bal);
             return @{@"ok": @NO, @"error": @"insufficient_funds", @"price": @(amount),
-                     @"currency": cur, @"balance": @(bal), @"inventory": [_inventory copy]};
+                     @"currency": cur, @"balance": @(bal), @"inventory": [self inventoryWithPortals]};
         }
         _inventory[cur] = @(bal - amount);
         _purchases[itemId] = @([_purchases[itemId] longLongValue] + 1);
         [self save];
         SMULog(@"purchase %@ OK: -%lld %@ -> %lld", itemId, amount, cur, bal - amount);
         return @{@"ok": @YES, @"price": @(amount), @"currency": cur,
-                 @"balance": @(bal - amount), @"inventory": [_inventory copy]};
+                 @"balance": @(bal - amount), @"inventory": [self inventoryWithPortals]};
     }
 }
 
 - (NSDictionary *)snapshot {
     @synchronized (self) {
-        return @{@"inventory": [_inventory copy], @"purchases": [_purchases copy]};
+        return @{@"inventory": [self inventoryWithPortals], @"purchases": [_purchases copy]};
     }
 }
 @end
