@@ -98,6 +98,12 @@
             id ops = [[NSUserDefaults standardUserDefaults] objectForKey:@"smu_ops_state"];
             if ([ops isKindOfClass:[NSDictionary class]] && [ops[@"Id"] integerValue] > 0) m[@"_spideyOps"] = ops;
         }
+        { // Порталы-награды ежедневного бонуса: "_fixedPortals": {"Portal_Uncommon": 1} — имя портала и количество (ваучеры из smu_portal_vouchers).
+            NSDictionary *v = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"smu_portal_vouchers"];
+            NSMutableDictionary *fp = [NSMutableDictionary dictionary];
+            for (NSString *k in v) { NSInteger c = [v[k] integerValue]; if (c > 0) fp[k] = @(c); }
+            if (fp.count) m[@"_fixedPortals"] = fp;
+        }
         NSMutableArray *mail = [NSMutableArray array];
         BOOL changed = NO;
         NSArray *all = [_start[@"_mail"] isKindOfClass:[NSArray class]] ? _start[@"_mail"] : @[];
