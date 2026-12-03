@@ -599,6 +599,20 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     return nil;
 }
 
+// Ваучеры на порталы из ежедневного бонуса ("Portal_X:N" = N бесплатных открытий портала X). Хранятся на устройстве.
+static NSInteger SMUPortalVoucherCount(NSString *name) {
+    NSDictionary *d = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"smu_portal_vouchers"];
+    return [d[name] integerValue];
+}
+static void SMUPortalVoucherAdd(NSString *name, NSInteger delta) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *d = [[ud dictionaryForKey:@"smu_portal_vouchers"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSInteger v = MAX(0, [d[name] integerValue] + delta);
+    if (v > 0) d[name] = @(v); else [d removeObjectForKey:name];
+    [ud setObject:d forKey:@"smu_portal_vouchers"]; [ud synchronize];
+    SMULog(@"   -> ваучеры порталов: %@ = %ld", name, (long)v);
+}
+
 // Оплата открытия портала: Portal_Standard_00 — 3000 пузырьков (Coins), Portal_Premium_00 — 25 ISO-8 (Cash).
 // Баланс ищем в памяти игры (Cash = адрес Coins - 4); если не нашли — берём из копии Backup.php. Возвращает nil при успехе или причину отказа.
 static NSString *SMUChargePortal(NSString *portal) {
@@ -687,6 +701,544 @@ static NSString *SMUReadStdString(uintptr_t sp);
 // Все указатели проверяются перед вызовом (прошлый вариант падал на чужом объекте).
 static BOOL SMUPtrOK(uintptr_t a) { return a > 0x100000000ULL && a < 0x300000000000ULL && (a & 7) == 0; }
 
+static void SMUGrantRewardString(NSString *rw, NSMutableDictionary *iv);
+// Награда по порядку: N-я собранная в месяце (не по числу). Февраль: високосность (y%4==0 && y%100!=0) || y%400==0 -> 29, иначе 28.
+// Возврат: inventory-словарь при выдаче, иначе nil и причина в *why.
+static NSCalendar *SMUUTCCalendar(void) {
+    NSCalendar *c = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian]; c.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; return c;
+}
+static NSDictionary *SMUDailyBonusClaim(NSString **why) {
+    static NSDictionary *bonus = nil;
+    if (!bonus) bonus = [NSJSONSerialization JSONObjectWithData:[kSMUDailyBonusJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    NSDateComponents *dc = [SMUUTCCalendar() components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:[NSDate date]];
+    NSInteger y = dc.year, mo = dc.month, day = dc.day;
+    static const int mdays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    BOOL leap = ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0));
+    NSInteger maxDays = (mo == 2) ? (leap ? 29 : 28) : mdays[mo - 1];
+    NSArray *days = bonus[[NSString stringWithFormat:@"%ld", (long)mo]];
+    NSString *today = [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)y, (long)mo, (long)day];
+    NSString *month = [today substringToIndex:7];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    // Состояние _loginRewards = "ГГГГ-ММ-ДД N": дата последнего получения и число собранных наград в этом месяце.
+    NSString *st = [ud stringForKey:@"smu_loginrewards"] ?: @"";
+    NSArray *sp = [st componentsSeparatedByString:@" "];
+    NSString *lastDate = sp.count == 2 ? sp[0] : @"";
+    NSInteger count = sp.count == 2 ? MAX(0, [sp[1] integerValue]) : 0;
+    // Разблокировка следующей награды — через 24 часа после предыдущего получения (метка времени smu_login_ts).
+    // Старое состояние без метки (автовыдача прошлых версий) считаем не полученным: награду можно забрать кнопкой.
+    double lastTs = [ud doubleForKey:@"smu_login_ts"], nowTs = [[NSDate date] timeIntervalSince1970];
+    BOOL legacy = (lastTs <= 0 && st.length > 0);
+    if (legacy) { lastDate = @""; count = MAX(0, count - 1); }
+    if (![lastDate hasPrefix:month]) count = 0;   // новый месяц — сброс собранных наград
+    if (![days isKindOfClass:[NSArray class]]) { *why = @"нет данных месяца"; return nil; }
+    // Панель игры открывает кнопку «Забрать» по смене календарной даты (UTC), поэтому по умолчанию следующая награда
+    // доступна со сменой даты. Строгие 24 часа — ключ "daily_bonus_hours": 24 в smu_mock.json.
+    id dbh = SMUConfig()[@"daily_bonus_hours"];
+    BOOL strict = [dbh isKindOfClass:[NSNumber class]] && [dbh doubleValue] > 0;
+    BOOL waitMore = strict ? (lastTs > 0 && nowTs < lastTs + [dbh doubleValue] * 3600.0)
+                           : (lastTs > 0 && [lastDate isEqualToString:today]);
+    { id rp = SMUConfig()[@"daily_bonus_repeat"]; if ([rp isKindOfClass:[NSNumber class]] && [rp boolValue]) waitMore = NO; }  // по умолчанию без дневного замка: кнопка выдаёт следующую награду по порядку  // для проверки: сколько угодно раз в день
+    if (waitMore) { *why = @"награда за этот день уже получена"; SMULog(@"   -> следующая награда: %@", strict ? @"через заданное число часов после прошлой" : @"со сменой даты (UTC)"); return nil; }
+    if (count < 0 || count >= maxDays || count >= (NSInteger)days.count) { *why = @"все награды месяца уже собраны"; return nil; }
+    SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);   // поиск адреса баланса в памяти (если ещё не найден)
+    // Баланс в памяти ещё не найден (например, сразу после переустановки, до первого Backup.php): награду всё равно засчитываем,
+    // а ISO-8 / пузырьки откладываем и начисляем, как только адрес найден (SMUApplyPendingRewards).
+    [ud setObject:[NSString stringWithFormat:@"%@ %ld", today, (long)(count + 1)] forKey:@"smu_loginrewards"]; [ud setDouble:nowTs forKey:@"smu_login_ts"]; [ud synchronize];
+    SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
+    NSMutableDictionary *iv = [NSMutableDictionary dictionary];
+    for (NSString *rw in days[count]) SMUGrantRewardString(rw, iv);
+    int32_t lc = 0, lca = 0;
+    if (gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) { iv[@"coins"] = @(lc); iv[@"cash"] = @(lca); }
+    NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    if (bp && iv[@"coins"]) { bp[@"Coins"] = iv[@"coins"]; bp[@"Cash"] = iv[@"cash"]; SMUSaveBackup(); }
+    SMULog(@"   -> ежедневный бонус %@: награда №%ld из %ld (_loginRewards=\"%@ %ld\"), %@", today, (long)(count + 1), (long)maxDays, today, (long)(count + 1), days[count]);
+    return iv;
+}
+
+// Автовыдача за заход в игру: не раньше чем через 12 с после первого запроса (игра загрузилась), выполняется на главном потоке.
+static void SMUDailyBonusOnLogin(void) {
+    static CFAbsoluteTime t0 = 0, last = 0; static BOOL done = NO;
+    // Автовыдача отключена: награду выдаёт кнопка «Забрать» (ClaimLoginReward.php), иначе к её нажатию награда дня уже «получена».
+    // Вернуть автовыдачу: "daily_auto": true в smu_mock.json.
+    if (![SMUConfig()[@"daily_auto"] boolValue]) return;
+    if (done) return;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (!t0) t0 = now;
+    if (now - t0 < 12.0 || now - last < 5.0) return;
+    last = now;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *why = nil;
+        NSDictionary *iv = SMUDailyBonusClaim(&why);
+        if (iv) done = YES;
+        else if ([why isEqualToString:@"награда за этот день уже получена"] || [why isEqualToString:@"все награды месяца уже собраны"]) { done = YES; SMULog(@"   -> ежедневный бонус: %@", why); }
+        else { static int n = 0; if (n++ < 3) SMULog(@"   -> ежедневный бонус не выдан: %@", why); }
+    });
+}
+
+// Серверные часы игры (нужны Паучьим операциям): объект C = [root+0x268], +0x58 «синхронизированы», +0x60 серверное время (мс),
+// +0x68 локальный тик, +0x70 текущее серверное время (мс). Остаток операции = конец - [C+0x70]/1000, а при +0x58 == 0 остаток равен 0
+// и операция завершается сразу. Если синхронизации не было — ставим время вручную и дальше обновляем +0x70 сами.
+// Начисление отложенных наград (ISO-8 / пузырьки), когда адрес баланса в памяти найден.
+static void SMUApplyPendingRewards(void) {
+    if (!gCoinAddr) return;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    for (NSString *pk in @[@"smu_pending_cash", @"smu_pending_coins"]) {
+        NSInteger n = [ud integerForKey:pk]; if (n <= 0) continue;
+        BOOL cash = [pk isEqualToString:@"smu_pending_cash"];
+        NSString *e = SMUAddCurrency(cash, (int32_t)n);
+        [ud removeObjectForKey:pk]; [ud synchronize];
+        SMULog(@"   -> отложенная награда начислена: +%ld %@ (%@)", (long)n, cash ? @"ISO-8" : @"пузырьков", e ?: @"ok");
+    }
+}
+static void SMUFixServerClock(void) {
+    static CFAbsoluteTime last = 0, t0 = 0;
+    CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
+    if (!t0) t0 = nowT;
+    // без начальной задержки: список наград за вход игра разбирает по серверным часам сразу после GetGameData, часы должны быть выставлены раньше
+    if (nowT - last < 0.5) return;
+    last = nowT;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+        typedef struct { uint64_t a, b, c; } SMUCBig;
+        SMUCBig (*getSp)(void) = (SMUCBig (*)(void))(0x10017d4b0 + slide);
+        uintptr_t root = (uintptr_t)getSp().a, C = 0; uint8_t sy = 9; uint64_t t60 = 0, t68 = 0, t70 = 0;
+        SMUApplyPendingRewards();
+        { // Состояние наград за вход в памяти игры: строка _loginRewards профиля (profile+0x1d8, std::string «ГГГГ-ММ-ДД N»).
+          // Документ профиля с сервера игра не разбирает, поэтому без записи в память панель считает награды не полученными
+          // (стрелка на 1-й карточке, галочек нет). Раскладка libc++ (arm64): короткая строка — символы с +0, длина в байте +0x17
+          // (старший бит 0). Пишем только в короткую форму.
+            uintptr_t pfl = 0; uint8_t sz = 0xff;
+            NSString *want = [[NSUserDefaults standardUserDefaults] stringForKey:@"smu_loginrewards"];
+            id rpt = SMUConfig()[@"daily_bonus_repeat"]; BOOL repeatMode = [rpt isKindOfClass:[NSNumber class]] && [rpt boolValue];
+            NSArray *wp = [want componentsSeparatedByString:@" "];
+            if (wp.count == 2 && SMUPtrOK(root) && SMURead(root + 0x960, &pfl, 8) && SMUPtrOK(pfl) && SMURead(pfl + 0x1d8 + 0x17, &sz, 1) && sz < 0x80) {
+                NSString *ds = wp[0];
+                if (repeatMode) { // без дневного замка кнопка должна оставаться активной: дата — вчера (если сегодня не 1-е число)
+                    NSDateFormatter *f = [[NSDateFormatter alloc] init]; f.dateFormat = @"yyyy-MM-dd";
+                    f.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; f.locale = [[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"];
+                    NSString *yd = [f stringFromDate:[NSDate dateWithTimeIntervalSinceNow:-86400.0]];
+                    NSString *td = [f stringFromDate:[NSDate date]];
+                    ds = ([yd hasPrefix:[td substringToIndex:7]]) ? yd : td;
+                }
+                NSString *w2 = [NSString stringWithFormat:@"%@ %@", ds, wp[1]];
+                const char *w = w2.UTF8String; size_t wl = strlen(w); char cur[24] = {0};
+                BOOL same = (sz == wl) && SMURead(pfl + 0x1d8, cur, sz) && memcmp(cur, w, sz) == 0;
+                static int wlog = 0;
+                if (!same && wl >= 12 && wl <= 22) {
+                    uint8_t buf[24] = {0}; memcpy(buf, w, wl); buf[23] = (uint8_t)wl;
+                    memcpy((void *)(pfl + 0x1d8), buf, 24);
+                    if (wlog++ < 12) SMULog(@"   -> _loginRewards в памяти игры: \"%@\" записано (было %u симв.)", w2, sz);
+                }
+            }
+        }
+        { // Окно «Необходимо обновить игру»: OLSManagerSpider (это и есть root) держит состояние [root+0x3dc] (1 — обязательное, 2 —
+          // необязательное обновление) и флаг [root+0x3e1]; UPDATE (0x1005837ec) выставляет их по тексту ответа с "required"
+          // (0x100583a00), окно показывает 0x1005849e8. Гасим состояние быстрым таймером на главном потоке, пока оно не показано.
+            static dispatch_source_t updTimer = nil; static int updLog = 0;
+            if (!updTimer && SMUPtrOK(root)) {
+                updTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+                dispatch_source_set_timer(updTimer, DISPATCH_TIME_NOW, 8 * NSEC_PER_MSEC, 2 * NSEC_PER_MSEC);
+                uintptr_t rt = root;
+                dispatch_source_set_event_handler(updTimer, ^{
+                    int32_t st = 0;
+                    if (SMURead(rt + 0x3dc, &st, 4) && (st == 1 || st == 2)) {
+                        *(int32_t *)(rt + 0x3dc) = 0; *(uint8_t *)(rt + 0x3e1) = 0;
+                        if (updLog++ < 20) SMULog(@"   -> окно обновления игры подавлено (состояние было %d)", st);
+                    }
+                });
+                dispatch_resume(updTimer);
+                SMULog(@"   -> защита от окна «обновить игру» включена (root=0x%lx)", (unsigned long)rt);
+            }
+        }
+        static BOOL ours = NO; static int dg = 0, bad = 0;
+        { // Диагностика: сколько дней наград за вход игра разобрала из GameData.LoginReward (менеджер X+0x3a0, вектор [+8,+0x10), элемент 0x28 байт)
+            uintptr_t X = 0, vb = 0, ve = 0; static long lastN = -2; static int lg = 0;
+            if (SMUPtrOK(root) && SMURead(root + 0x9a0, &X, 8) && SMUPtrOK(X) && SMURead(X + 0x3a0 + 8, &vb, 8) && SMURead(X + 0x3a0 + 0x10, &ve, 8)) {
+                long n = (ve >= vb && (ve - vb) % 0x28 == 0) ? (long)((ve - vb) / 0x28) : -1;
+                if (n != lastN && lg++ < 8) { SMULog(@"   -> награды за вход в памяти игры: %ld дней (X=0x%lx begin=0x%lx end=0x%lx)", n, (unsigned long)X, (unsigned long)vb, (unsigned long)ve); SMULogFlush(); }
+                lastN = n;
+            }
+        }
+        { // Панель «Ежедневный бонус» рисует сетку только если «срок профиля» [profile+0x60] ещё не истёк (0x100382374: now > [+0x60] -> «ЗАГРУЗКА…»).
+          // Игра продлевает срок после синхронизации профиля с сервером (+0x68 = 15 мин), в моке её нет — продлеваем сами, как это делает игра.
+            uintptr_t pf = 0; uint64_t pe = 0, pttl = 0; uint8_t pj = 0xff; static int lp = 0; static uint64_t lastExt = 0;
+            if (SMUPtrOK(root) && SMURead(root + 0x960, &pf, 8) && SMUPtrOK(pf) && SMURead(pf + 0x60, &pe, 8) && SMURead(pf + 0x68, &pttl, 8)) {
+                SMURead(pf + 0x48, &pj, 1);
+                // Документ профиля [+0x48] — Json::Value (jsoncpp: тип в байте +8 => pf+0x50). Тип 0 = null: панель считает профиль пустым (0x100382374)
+                // и пишет «ЗАГРУЗКА…». Ответ сервера с документом профиля в моке не доходит до этого поля, поэтому кладём пустой JSON-объект
+                // тем же способом, каким игра чистит поле (0x100382478: ctor 0x1012fd358, swap 0x1012fdb44, dtor 0x1012fd3f4), только с типом objectValue (7).
+                uint8_t jt = 0xff; static int jl = 0;
+                if (SMURead(pf + 0x50, &jt, 1) && jt == 0) {
+                    void (*jctor)(void *, int) = (void (*)(void *, int))(0x1012fd358 + slide);
+                    void (*jswap)(void *, void *) = (void (*)(void *, void *))(0x1012fdb44 + slide);
+                    void (*jdtor)(void *) = (void (*)(void *))(0x1012fd3f4 + slide);
+                    uint64_t tmpv[8] = {0};
+                    jctor(tmpv, 7);
+                    jswap((void *)(pf + 0x48), tmpv);
+                    jdtor(tmpv);
+                    uint8_t jt2 = 0xff; SMURead(pf + 0x50, &jt2, 1);
+                    if (jl++ < 6) { SMULog(@"   -> профиль 0x%lx: документ профиля [+0x48] был null (тип 0) -> пустой объект, тип теперь %u — панель «Ежедневный бонус» перестаёт ждать загрузку", (unsigned long)pf, jt2); SMULogFlush(); }
+                }
+                uint64_t nm2 = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
+                if (pe < nm2 + 30000 && pttl < 86400000ULL * 365) {
+                    uint64_t ne = nm2 + (pttl ? pttl : 900000ULL);
+                    *(uint64_t *)(pf + 0x60) = ne;
+                    if (lp++ < 6) { SMULog(@"   -> профиль 0x%lx: срок данных [+0x60] %llu < now %llu (ttl=%llu, json-тип=%u) -> продлён до %llu", (unsigned long)pf, pe, nm2, pttl, pj, ne); SMULogFlush(); }
+                    lastExt = nm2;
+                }
+            }
+        }
+        if (SMUPtrOK(root) && SMURead(root + 0x268, &C, 8) && SMUPtrOK(C) && SMURead(C + 0x58, &sy, 1) && SMURead(C + 0x60, &t60, 8) && SMURead(C + 0x68, &t68, 8) && SMURead(C + 0x70, &t70, 8)) {
+            uint64_t nowms = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
+            if (dg++ < 4) { SMULog(@"   -> часы игры: C=0x%lx synced=%u t60=%llu t68=%llu t70=%llu (сейчас %llu мс)", (unsigned long)C, sy, t60, t68, t70, nowms); SMULogFlush(); }
+            if (sy == 0 || ours) {
+                uint64_t (*tick)(void) = (uint64_t (*)(void))(0x10039f1c0 + slide);
+                if (!ours) { *(uint64_t *)(C + 0x60) = nowms; *(uint64_t *)(C + 0x68) = tick(); }
+                *(uint64_t *)(C + 0x70) = nowms; *(uint8_t *)(C + 0x58) = 1;
+                if (!ours) { ours = YES; SMULog(@"   -> серверные часы игры были не синхронизированы — выставил текущее время (%llu мс)", nowms); SMULogFlush(); }
+            }
+        } else if (bad++ < 3) { SMULog(@"   -> часы игры: объект не готов (root=0x%lx C=0x%lx)", (unsigned long)root, (unsigned long)C); SMULogFlush(); }
+    });
+}
+static void SMUFixTimerPortals(void) {
+    static CFAbsoluteTime last = 0, t0 = 0;
+    CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
+    if (!t0) t0 = nowT;
+    if (nowT - t0 < 12.0 || nowT - last < 5.0) return;   // не трогаем игру, пока она грузится
+    last = nowT;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+        void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+        void *(*getName)(void *) = (void *(*)(void *))(0x100228d18 + slide);
+        void (*setTs)(void *, void *, int64_t) = (void (*)(void *, void *, int64_t))(0x1003eaf28 + slide);
+        uint64_t vt = 0x101917458ULL + (uint64_t)slide;
+        static NSMutableSet *logged; if (!logged) logged = [NSMutableSet set];
+        uintptr_t M = (uintptr_t)getMgr();
+        if (!SMUPtrOK(M)) return;
+        // Вкладка «Специальный» (список строит 0x10079d618) пропускает Portal_Timer_*, пока [profile+0x200] == -1 (геттер 0x100389838).
+        // Профиль: getSp().a = 0x10017d4b0, shared_ptr в [root+0x960]. Ставим «время последнего открытия» = давно, и портал попадает в список.
+        {
+            typedef struct { uint64_t a, b, c; } SMUTBig;
+            SMUTBig (*getSp)(void) = (SMUTBig (*)(void))(0x10017d4b0 + slide);
+            uintptr_t root = (uintptr_t)getSp().a, prof = 0; int64_t tsv = 0;
+            if (SMUPtrOK(root) && SMURead(root + 0x960, &prof, 8) && SMUPtrOK(prof) && SMURead(prof + 0x200, &tsv, 8) && tsv == -1) {
+                *(int64_t *)(prof + 0x200) = (int64_t)time(NULL) - 86400;
+                SMULog(@"   -> профиль 0x%lx: [+0x200] (время таймерного портала) -1 -> сутки назад — портал подкрепления появится во вкладке «Специальный»", (unsigned long)prof);
+                SMULogFlush();
+            }
+        }
+        int seen = 0, vipSeen = 0;
+        for (int vi = 0; vi < 2; vi++) {
+            uintptr_t b = 0, e = 0;
+            if (!SMURead(M + (vi ? 0xc8 : 0xb0), &b, 8) || !SMURead(M + (vi ? 0xd0 : 0xb8), &e, 8) || !SMUPtrOK(b) || e < b || e - b > 16 * 4096) continue;
+            for (uintptr_t el = b; el < e; el += 16) {
+                uintptr_t H = 0, I = 0;
+                if (!SMURead(el, &H, 8) || !SMUPtrOK(H) || !SMURead(H, &I, 8) || !SMUPtrOK(I)) continue;
+                uint64_t ivt = 0; if (!SMURead(I, &ivt, 8) || ivt < 0x100000000ULL) continue;
+                void *nm = getName((void *)I);
+                if (!SMUPtrOK((uintptr_t)nm)) continue;
+                NSString *name = SMUReadStdString((uintptr_t)nm);
+                if ([name hasPrefix:@"Portal_Vip"]) {
+                    // VIP-порталы: экран (0x100798xxx) блокирует кнопку, если у определения стоит флаг «только платящим» (байт I+0xc8, геттер 0x10018a638)
+                    // и пользователь не платящий (is_pau == 0, см. 0x10039e0c0). Снимаем флаг у самих определений VIP-порталов.
+                    uint8_t fl = 0;
+                    if (SMURead(I + 0xc8, &fl, 1) && fl != 0) {
+                        *(uint8_t *)(I + 0xc8) = 0;
+                        SMULog(@"   -> VIP-портал %@ (I=0x%lx): флаг «только платящим» [+0xc8] %u -> 0 — разблокирован", name, (unsigned long)I, fl); SMULogFlush();
+                    }
+                    vipSeen++;
+                    continue;
+                }
+                if (![name hasPrefix:@"Portal_Timer_"]) continue;
+                seen++;
+                uintptr_t tm = 0; uint64_t tvt = 0;
+                if (!SMURead(H + 0x28, &tm, 8) || !SMUPtrOK(tm) || !SMURead(tm, &tvt, 8) || tvt != vt) {
+                    NSString *k = [name stringByAppendingString:@"/nomgr"];
+                    if (![logged containsObject:k]) { [logged addObject:k]; SMULog(@"   -> таймер портала %@: у H=0x%lx нет менеджера таймера (поле=0x%lx) — пропуск", name, (unsigned long)H, (unsigned long)tm); SMULogFlush(); }
+                    continue;
+                }
+                uintptr_t mapB = 0; if (!SMURead(tm + 0x38, &mapB, 8) || !SMUPtrOK(mapB)) continue;
+                setTs((void *)tm, nm, (int64_t)time(NULL) - 86400);
+                uintptr_t h2 = 0, o2 = 0, td = 0; int32_t rt = -1;
+                if (SMURead(tm + 8, &h2, 8) && SMUPtrOK(h2) && SMURead(h2, &o2, 8) && SMUPtrOK(o2) && SMURead(o2 + 0x148, &td, 8) && SMUPtrOK(td) && SMURead(td + 0xc, &rt, 4) && rt > 0 && rt < 100000) {
+                    *(int32_t *)(td + 0xc) = 0;
+                    SMULog(@"   -> %@: ResetTime %d -> 0", name, rt); SMULogFlush();
+                }
+                if (![logged containsObject:name]) { [logged addObject:name]; SMULog(@"   -> таймер портала %@: время последнего открытия сброшено (H=0x%lx mgr=0x%lx)", name, (unsigned long)H, (unsigned long)tm); SMULogFlush(); }
+            }
+        }
+        if (!vipSeen && ![logged containsObject:@"/novip"]) { [logged addObject:@"/novip"]; SMULog(@"   -> VIP-порталы (Portal_Vip*) в векторах менеджера инвентаря не найдены"); SMULogFlush(); }
+        if (!seen && ![logged containsObject:@"/none"]) { [logged addObject:@"/none"]; SMULog(@"   -> таймер портала: Portal_Timer_* в векторах менеджера инвентаря не найдены"); SMULogFlush(); }
+    });
+}
+
+// Сброс ежедневных заданий раз в 24 часа. Из разбора: корень игры = getSp().a (0x10017d4b0); массив заданий — [root+0x18],
+// три элемента по 16 байт {объект, ctrl} (Bronze, Silver, Gold); у задания +0x18 тип, +0x44 цель, +0x48 статус (0 идёт, 2 выполнено, 3 забрано).
+// Значение (Value) игра считает по своей дневной статистике, поэтому здесь сбрасывается статус.
+static BOOL SMUResetDailyChallenges(void) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    SMUBig (*getSp)(void) = (SMUBig (*)(void))(0x10017d4b0 + slide);
+    SMUBig sp = getSp();
+    // Менеджер заданий = [root+0x9a0] + 0x278 (0x1003d7390 -> 0x1007b0f38), массив заданий — [менеджер+0x18]
+    uintptr_t root = (uintptr_t)sp.a, arr = 0, x9a0 = 0;
+    if (root && SMURead(root + 0x9a0, &x9a0, 8) && SMUPtrOK(x9a0)) root = x9a0 + 0x278; else root = 0;
+    static int dumped = 0; BOOL dump = dumped < 3;
+    if (dump) { dumped++; SMULog(@"      задания: root=0x%lx", (unsigned long)root); }
+    if (!root || !SMURead(root + 0x18, &arr, 8) || !SMUPtrOK(arr)) { if (dump) SMULog(@"      задания: массив заданий не читается (менеджер=0x%lx)", (unsigned long)root); return NO; }
+    if (dump) SMULog(@"      задания: массив=0x%lx", (unsigned long)arr);
+    uintptr_t objs[3]; int32_t st[3], ty[3], tg[3]; BOOL ok = YES;
+    for (int i = 0; i < 3; i++) {
+        objs[i] = 0; st[i] = ty[i] = tg[i] = -9;
+        if (!SMURead(arr + 16 * i, &objs[i], 8) || !objs[i]) { if (dump) SMULog(@"      задания: элемент %d пуст/не читается", i); ok = NO; continue; }
+        SMURead(objs[i] + 0x48, &st[i], 4); SMURead(objs[i] + 0x18, &ty[i], 4); SMURead(objs[i] + 0x44, &tg[i], 4);
+        if (dump) {
+            uint32_t w[20] = {0}; SMURead(objs[i], w, 80);
+            SMULog(@"      задания: [%d] obj=0x%lx статус=%d тип=%d цель=%d | слова: %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x", i, (unsigned long)objs[i], st[i], ty[i], tg[i],
+                   w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15], w[16], w[17], w[18], w[19]);
+        }
+        if (st[i] < 0 || st[i] > 3 || ty[i] < 0 || ty[i] > 0x1a || tg[i] <= 0 || tg[i] > 10000000) ok = NO;
+    }
+    if (dump) SMULogFlush();
+    if (!ok) return NO;
+    // Value хранится в дневной статистике по типу задания: обнуляем родным сеттером игры 0x1007aa328(задание, float); статус пишем как 0x1007a9c30 (+0x48).
+    uintptr_t o0 = objs[0], o1 = objs[1], o2 = objs[2];
+    void (^doReset)(void) = ^{
+        void (*setValue)(uintptr_t, float) = (void (*)(uintptr_t, float))(0x1007aa328 + slide);
+        uintptr_t os[3] = {o0, o1, o2};
+        for (int i = 0; i < 3; i++) { *(int32_t *)(os[i] + 0x48) = 1; setValue(os[i], 0.0f); }
+    };
+    if ([NSThread isMainThread]) doReset(); else dispatch_sync(dispatch_get_main_queue(), doReset);
+    SMULog(@"   -> задания сброшены: статусы %d/%d/%d -> 1, Value -> 0.0 (цели %d/%d/%d)", st[0], st[1], st[2], tg[0], tg[1], tg[2]);
+    return YES;
+}
+// Согласование балансов: живые значения в памяти игры (cash = gCoinAddr-4, coins = gCoinAddr; они же уходят в inventory.cash/coins)
+// считаются эталоном. Если Profile.Cash / Profile.Coins в копии Backup отличаются — приравниваем их к памяти.
+static void SMUSyncBalances(void) {
+    if (!gCoinAddr) return;
+    int32_t cash = 0, coins = 0;
+    if (!SMURead(gCoinAddr - 4, &cash, 4) || !SMURead(gCoinAddr, &coins, 4) || cash < 0 || coins < 0 || cash > 100000000 || coins > 1000000000) return;
+    NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    if (!bp) return;
+    BOOL ch = NO;
+    if ([bp[@"Cash"] integerValue] != cash) { SMULog(@"   -> синхронизация: Profile.Cash %@ -> %d", bp[@"Cash"], cash); bp[@"Cash"] = @(cash); ch = YES; }
+    if ([bp[@"Coins"] integerValue] != coins) { SMULog(@"   -> синхронизация: Profile.Coins %@ -> %d", bp[@"Coins"], coins); bp[@"Coins"] = @(coins); ch = YES; }
+    if (ch) SMUSaveBackup();
+}
+// Сброс дневного лимита золотых врагов. Из разбора (0x10048e2e0..0x10048e32c): при загрузке профиля [profile+0x3e4] = min(Profile.DailyDefeatedYellowEnemies, значение
+// из хранилища по ключу "DailyDefeatedYellowEnemiesCount" за сегодняшнюю дату); профиль = shared_ptr в [root+0x960]. Обнуляем счётчик в памяти.
+static BOOL SMUResetYellowLimit(void) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    SMUBig (*getSp)(void) = (SMUBig (*)(void))(0x10017d4b0 + slide);
+    uintptr_t root = (uintptr_t)getSp().a, prof = 0; int32_t cur = -1;
+    // Загрузчик 0x10048ddc0 вызывается с this = [root+0x530] (0x100492214 -> 0x1005961f4), а не с профилем из [root+0x960].
+    BOOL okp = SMUPtrOK(root) && SMURead(root + 0x530, &prof, 8) && SMUPtrOK(prof) && SMURead(prof + 0x3e4, &cur, 4) && cur >= 0 && cur <= 100000;
+    static int diag = 0;
+    if (!okp) { if (diag++ < 3) { SMULog(@"   -> лимит золотых врагов: объект не готов (root=0x%lx [root+0x530]=0x%lx счётчик=%d)", (unsigned long)root, (unsigned long)prof, cur); SMULogFlush(); } return NO; }
+    uintptr_t a = prof + 0x3e4;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        int32_t c0 = 0; if (SMURead(a, &c0, 4) && c0 != 0) *(int32_t *)a = 0;
+    });
+    for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            int32_t c1 = 0; if (SMURead(a, &c1, 4) && c1 == cur && cur != 0) { *(int32_t *)a = 0; SMULog(@"   -> лимит золотых врагов откатился к %d — обнуляю снова", c1); }
+        });
+    }
+    SMULog(@"   -> лимит золотых врагов сброшен: DailyDefeatedYellowEnemies %d -> 0 (объект 0x%lx)", cur, (unsigned long)prof);
+    return YES;
+}
+static void SMUDailyResetTick(void) {
+    // Сброс при смене суток по UTC (так же считает таймер «Осталось» в игре); при первом запуске новой сборки — сразу.
+    static BOOL pending = NO;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    long day = (long)floor([[NSDate date] timeIntervalSince1970] / 86400.0), last = (long)[ud integerForKey:@"smu_dc_day"];
+    { long ly = (long)[ud integerForKey:@"smu_yl2_day"];
+      static BOOL ylNote = NO; if (ly == day && !ylNote) { ylNote = YES; SMULog(@"   -> золотые враги: сегодня (сутки %ld) лимит уже сбрасывался", day); }
+      if (ly != day && SMUResetYellowLimit()) { [ud setInteger:day forKey:@"smu_yl2_day"]; [ud synchronize]; SMULog(@"   -> золотые враги: сутки %ld (были %ld)", day, ly); } }
+    if (last == day) return;
+    if (SMUResetDailyChallenges()) { [ud setInteger:day forKey:@"smu_dc_day"]; [ud synchronize]; pending = NO; SMULog(@"   -> задания: сутки %ld (были %ld)", day, last); }
+    else if (!pending) { pending = YES; SMULog(@"   -> задания: пора сбросить (сутки %ld, были %ld), но объекты заданий пока не готовы — повторю при следующем запросе", day, last); }
+}
+
+// Названия уровней командной силы показываются из таблицы локализации (в русской игре «Новичок» и «Стажёр»). Ищем эти строки UTF-8
+// в памяти (целиком, между нулевыми байтами) и переписываем на месте, не меняя длину: «Новичок» (14 байт) -> «Rookie» + пробелы,
+// «Стажёр» (12 байт) -> «Intermediate» (12 байт).
+static int SMUPatchLeagueText(void) {
+    static int gotA = 0, gotB = 0;
+    const char *srcA = "\xD0\x9D\xD0\xBE\xD0\xB2\xD0\xB8\xD1\x87\xD0\xBE\xD0\xBA"; // Новичок
+    const char *srcB = "\xD0\xA1\xD1\x82\xD0\xB0\xD0\xB6\xD1\x91\xD1\x80";           // Стажёр
+    const char dstA[15] = "Rookie        ", dstB[13] = "Intermediate";
+    vm_address_t addr = 0;
+    while (1) {
+        vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+        if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
+            size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk + 64);
+            for (size_t off = 0; off < size; off += chunk) {
+                size_t n = MIN(chunk + 64, (size_t)size - off); vm_size_t got = 0;
+                if (vm_read_overwrite(mach_task_self(), addr + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
+                for (size_t i = 1; i + 16 <= got && i < chunk + 1; i++) {
+                    if (buf[i] != 0xD0) continue;
+                    BOOL isA = memcmp(buf + i, srcA, 14) == 0, isB = !isA && memcmp(buf + i, srcB, 12) == 0;
+                    if (!isA && !isB) continue;
+                    size_t L = isA ? 14 : 12;
+                    if (buf[i - 1] != 0 || buf[i + L] != 0) continue; // только строка целиком
+                    vm_write(mach_task_self(), (vm_address_t)(addr + off + i), (vm_offset_t)(isA ? dstA : dstB), (mach_msg_type_number_t)L);
+                    if (isA) gotA++; else gotB++;
+                    SMULog(@"   -> TierTitle: текст «%@» переписан по адресу 0x%lx", isA ? @"Новичок" : @"Стажёр", (unsigned long)(addr + off + i));
+                }
+            }
+            free(buf);
+        }
+        addr += size;
+    }
+    return (gotA > 0 ? 1 : 0) + (gotB > 0 ? 1 : 0);
+}
+
+// Диагностика TierTitle: ищем в памяти объекты уровней командной силы (Leagues): два float подряд RangeStart/RangeEnd
+// (4.0/29.9 и 30.0/79.9) по смещениям +0x18/+0x1c (так их читает 0x1001f99e8/0x1001f99f0). Логируем объект и строку по +0.
+static void SMUScanTierObjects(void) {
+    static BOOL done = NO; static int tries = 0; if (done || ++tries > 15) return;
+    if (SMUPatchLeagueText() >= 2) done = YES;
+    const float pairs[2][2] = {{4.0f, 29.9f}, {30.0f, 79.9f}};
+    uint32_t keys[2][2]; memcpy(keys, pairs, sizeof keys);
+    vm_address_t addr = 0; int found = 0, patched = 0;
+    while (found < 12) {
+        vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+        if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
+            size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk + 64);
+            for (size_t off = 0; off < size && found < 12; off += chunk) {
+                size_t n = MIN(chunk + 64, (size_t)size - off); vm_size_t got = 0;
+                if (vm_read_overwrite(mach_task_self(), addr + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
+                for (size_t i = 0x18; i + 8 <= got && i < chunk + 0x18 && found < 12; i += 4) {
+                    uint32_t a = *(uint32_t *)(buf + i), b = *(uint32_t *)(buf + i + 4);
+                    for (int k = 0; k < 2; k++) if (a == keys[k][0] && b == keys[k][1]) {
+                        uintptr_t o = addr + off + i - 0x18; uint32_t w[16] = {0}; SMURead(o, w, 64);
+                        NSString *nm = SMUReadStdString(o);
+                        found++;
+                        // Название уровня — ключ локализации std::string (+0: ptr, +8: размер, +0x10: ёмкость|бит 63). Подменяем текст ключа на
+                        // готовое название (если ключа нет в таблице, игра показывает сам текст). <30 — Rookie, 30..79.9 — Intermediate.
+                        // Подмена ключа даёт в игре «error» (таблица локализации не знает такой ключ), поэтому возвращаем исходные ключи;
+                        // сам текст меняется ниже, в таблице локализации (SMUPatchLeagueText).
+                        NSString *orig = ([nm isEqualToString:@"Rookie"] && pairs[k][0] == 4.0f) ? @"STATICUI.LEAGUE_1_NAME.text" : ([nm isEqualToString:@"Intermediate"] && pairs[k][0] == 30.0f) ? @"STATICUI.LEAGUE_2_NAME.text" : nil;
+                        uintptr_t dp = 0, cap = 0;
+                        if (orig && SMURead(o, &dp, 8) && SMURead(o + 0x10, &cap, 8) && (cap >> 63) && dp && orig.length < (cap & 0x7fffffffffffffffULL)) {
+                            const char *cs = orig.UTF8String; size_t L = strlen(cs); uint64_t nl = L;
+                            vm_write(mach_task_self(), (vm_address_t)dp, (vm_offset_t)cs, (mach_msg_type_number_t)(L + 1));
+                            vm_write(mach_task_self(), (vm_address_t)(o + 8), (vm_offset_t)&nl, 8);
+                            SMULog(@"   -> TierTitle: ключ объекта 0x%lx возвращён: %@", (unsigned long)o, orig);
+                        }
+                    }
+                }
+            }
+            free(buf);
+        }
+        addr += size;
+    }
+    SMULog(@"   -> TierTitle: найдено объектов %d, переименовано %d", found, patched); SMULogFlush();
+}
+
+// ---- Выдача награды портала прямо в памяти игры ----
+// Менеджер инвентаря: функция 0x1003d7444. Вектор костюмов — mgr+0x38 (элементы по 16 байт: shared_ptr {obj, ctrl}).
+// Имя костюма: obj+0 -> def, std::string по def+8 (геттер 0x100228d18). Поля костюма: +0x14 карты, +0x18 ранг, +0x28 множитель.
+// Если костюма нет — вызываем загрузчик 0x1006dc588(mgr, std::string*) со строкой "имя:карты:ранг:время:множитель,..." для ВСЕХ костюмов
+// (загрузчик собирает список заново из переданной строки).
+
+// Командная сила по рарностям: 7 float в профиле base+0xd8..0xf4, порядок как в Backup _inventoryPower (Common, Rare1..5, Uncommon).
+// Слот Common определяем по значению из Backup; Uncommon — слот 6 (если Common оказался в слоте 0, порядок совпадает с Backup).
+static void SMUAddTeamPower(NSInteger ridx, float delta) {
+    SMULoadBackupIfNeeded();
+    NSDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    if (!gCoinAddr && bp) {
+        int nh = 0; uintptr_t a = SMUFindCoinsByProfileLayout((int32_t)[bp[@"Cash"] integerValue], (int32_t)[bp[@"Coins"] integerValue], (int32_t)[bp[@"Keys"] integerValue], &nh);
+        if (a) { gCoinAddr = a; gCoinExpected = (int32_t)[bp[@"Coins"] integerValue]; }
+    }
+    SMULoadBackupIfNeeded();
+    if (!gCoinAddr) { int nh = 0; uintptr_t a = SMUFindProfileHeuristic(&nh); if (a) gCoinAddr = a; }
+    if (!gCoinAddr) { SMULog(@"   -> сила: профиль в памяти не найден — не меняю"); return; }
+    uintptr_t base = gCoinAddr - 0x100; float fl[7] = {0};
+    if (!SMURead(base + 0xd8, fl, 28)) return;
+    float want = [bp[@"_inventoryPower"][@"Common"] floatValue];
+    int c = -1, nz = 0;
+    for (int i = 0; i < 7; i++) { if (fl[i] != 0) nz++; if (c < 0 && want > 0 && fl[i] == want) c = i; }
+    if (c < 0 && nz == 1) for (int i = 0; i < 7; i++) if (fl[i] != 0) c = i;
+    if (c < 0 && SMULoadPowerSlot() >= 0 && fl[SMULoadPowerSlot()] > 0) c = SMULoadPowerSlot();
+    if (c < 0 && want > 0) { float best = 1e9f; for (int i = 0; i < 7; i++) if (fl[i] > 0 && fabsf(fl[i] - want) < best) { best = fabsf(fl[i] - want); c = i; } }
+    int slot = ridx > 0 ? (c == 0 ? (int)ridx : -1) : c;
+    SMULog(@"   -> сила по рарностям: %.1f %.1f %.1f %.1f %.1f %.1f %.1f (Common из Backup %.1f, слот Common %d) -> слот %d", fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], want, c, slot);
+    if (slot < 0) return;
+    *(float *)(base + 0xd8 + 4 * slot) = fl[slot] + delta;
+    SMULog(@"   -> командная сила (слот %d): %.1f -> %.1f", slot, fl[slot], fl[slot] + delta);
+    double tot = delta;
+    for (int i = 0; i < 7; i++) tot += fl[i];
+    SMUUpdateCurrentLeague(tot);
+}
+static NSString *SMUReadStdString(uintptr_t sp) {
+    uint8_t b17 = 0; if (!SMURead(sp + 0x17, &b17, 1)) return nil;
+    uintptr_t ptr = sp; size_t len = b17;
+    if (b17 & 0x80) { if (!SMURead(sp, &ptr, 8) || !SMURead(sp + 8, &len, 8)) return nil; }
+    if (len == 0 || len > 128) return nil;
+    char buf[129] = {0}; if (!SMURead(ptr, buf, len)) return nil;
+    return [NSString stringWithUTF8String:buf];
+}
+// Есть ли в базе определений игры костюм с таким именем. Из разбора краша: загрузчик создаёт объект и ищет определение по имени
+// (0x1007b0760: менеджер данных из 0x10017d4b0 -> 0x100596270, ключ — std::string); если определения нет, указатель нулевой и
+// 0x1007938ec падает на чтении def+0x1e0. Возвращает 1 — есть, 0 — нет.
+static int SMUCostumeDefExists(NSString *name, intptr_t slide) {
+    SMUBig (*getSp)(void) = (SMUBig (*)(void))(0x10017d4b0 + slide);
+    void *(*getDefMgr)(void *) = (void *(*)(void *))(0x100596270 + slide);
+    SMUBig (*look)(void *, void *) = (SMUBig (*)(void *, void *))(0x1007b0760 + slide);
+    SMUBig sp = getSp();
+    void *dm = getDefMgr((void *)(uintptr_t)sp.a);
+    if (!dm) return -1;
+    NSData *d = [name dataUsingEncoding:NSUTF8StringEncoding];
+    char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
+    uint64_t key[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
+    SMUBig r = look(dm, key);
+    free(mem);
+    return r.a ? 1 : 0;
+}
+// Количество расходника в памяти игры: менеджер инвентаря 0x1003d7444, поиск предмета по имени 0x1006db98c(mgr, std::string*)
+// -> shared_ptr {obj, ctrl}; счётчик — int32 по obj+0x10 (геттер 0x1002cf5a0). Возвращает адрес счётчика или 0.
+static uintptr_t SMUConsumableCountAddr(NSString *name) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+    SMUBig (*look)(void *, void *) = (SMUBig (*)(void *, void *))(0x1006db98c + slide);
+    __block uintptr_t res = 0;
+    void (^go)(void) = ^{
+        void *mgr = getMgr(); if (!mgr) return;
+        NSData *d = [name dataUsingEncoding:NSUTF8StringEncoding];
+        char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
+        uint64_t key[3] = { (uint64_t)(uintptr_t)mem, (uint64_t)d.length, (uint64_t)(d.length + 1) | (1ULL << 63) };
+        SMUBig r = look(mgr, key);
+        free(mem);
+        if (r.a) res = (uintptr_t)r.a + 0x10;
+    };
+    if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
+    return res;
+}
+// Уровень усиления в памяти игры: менеджер 0x1003d7444, поиск по имени 0x1006dbc04(mgr, std::string*) -> shared_ptr {obj, ctrl};
+// уровень — int32 по obj+0 (геттер 0x1005e4754). Имена: Powerup_Hammer / _Magneto / _Shield / _StatsMultiplier.
+// Выдача одной награды вида "cash:N" / "coins:N" / "Consumable_X:N" (Portal_* пока только в лог). Значения в памяти страхуются от отката в 2/5/9 с.
+static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount);
+// Поиск определения портала по Name в GameData.json (Portals/*/…, в том числе Special и Vip).
+static NSDictionary *SMUFindPortalDef(id o, NSString *name) {
+    if ([o isKindOfClass:[NSDictionary class]]) {
+        if ([o[@"Name"] isEqualToString:name] && o[@"RewardObject"]) return o;
+        for (id v in [o allValues]) { NSDictionary *r = SMUFindPortalDef(v, name); if (r) return r; }
+    } else if ([o isKindOfClass:[NSArray class]]) {
+        for (id v in o) { NSDictionary *r = SMUFindPortalDef(v, name); if (r) return r; }
+    }
+    return nil;
+}
+// Награда-портал из ежедневного бонуса ("Portal_X:N"): N раз открываем портал по его таблице из GameData.json —
+// по одному взвешенному выбору из каждой непустой группы RewardObject; костюм выдаётся тем же путём, что и при открытии портала.
+// OpenPortal.php и SMUGrantCostumeNow не изменяются, вызывается только готовая обёртка SMUGrantCostumeInGame.
+static void SMUGrantPortalReward(NSString *pname, int32_t n) {
+    // Награда-портал = N ваучеров: следующее открытие этого портала не списывает ISO-8/пузырьки (см. OpenPortal).
+    SMUPortalVoucherAdd(pname, MAX(n, 1));
+    SMULog(@"   -> ежедневный бонус: ваучер на портал %@ x%d выдан — откройте портал в магазине бесплатно", pname, MAX(n, 1));
+}
 static void SMUGrantRewardString(NSString *rw, NSMutableDictionary *iv);
 // Награда по порядку: N-я собранная в месяце (не по числу). Февраль: високосность (y%4==0 && y%100!=0) || y%400==0 -> 29, иначе 28.
 // Возврат: inventory-словарь при выдаче, иначе nil и причина в *why.
@@ -1949,7 +2501,9 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             static NSDictionary *allPools = nil;
             if (!allPools) allPools = [NSJSONSerialization JSONObjectWithData:[kSMUPortalPoolsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
             NSString *pn = [preq[@"portal_name"] isKindOfClass:[NSString class]] ? preq[@"portal_name"] : @"Portal_Standard_00";
-            { NSString *pe = SMUChargePortal(pn);
+            BOOL useVoucher = SMUPortalVoucherCount(pn) > 0;   // ваучер из ежедневного бонуса: открытие без списания
+            if (useVoucher) SMULog(@"   -> OpenPortal %@: ваучер — списание пропущено", pn);
+            { NSString *pe = useVoucher ? nil : SMUChargePortal(pn);
               if (pe) {
                   SMULog(@"   -> portal OpenPortal %@ ОТКАЗ: %@", pn, pe);
                   NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}];
@@ -1957,6 +2511,11 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                   return SMUPortalResponseRaw(e);
               } }
             NSArray *raw = allPools[pn];
+            if ((![raw isKindOfClass:[NSArray class]] || !raw.count) && useVoucher) {   // портал Special (Uncommon/Rare/Epic): пул из GameData.json
+                static id gdv = nil; if (!gdv) { NSData *dd = SMULoadResource(@"GameData.json"); gdv = dd ? [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil] : @0; }
+                NSDictionary *def = [gdv isKindOfClass:[NSDictionary class]] ? SMUFindPortalDef(gdv[@"Portals"] ?: gdv, pn) : nil;
+                for (id g in def[@"RewardObject"]) if ([g isKindOfClass:[NSArray class]] && [g count]) { raw = g; break; }
+            }
             if (![raw isKindOfClass:[NSArray class]] || !raw.count) { SMULog(@"   -> портал %@: пула нет в GameData, беру Portal_Standard_00", pn); raw = allPools[@"Portal_Standard_00"]; }
             NSMutableArray *pool = [NSMutableArray array];
             for (NSArray *e in raw) {
@@ -1972,6 +2531,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 @"processedRewards": @[@{@"item": item, @"Amount": amt, @"quantity": amt}]}];
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             { NSString *ge = SMUGrantCostumeInGame(item, [amt integerValue]); if (ge) SMULog(@"   -> портал: выдача не удалась: %@", ge); }
+            if (useVoucher) SMUPortalVoucherAdd(pn, -1);
             { // Обновлённая строка костюма из профиля сервера — в ответ портала (отключить: "portal_return_inventory": false)
               NSString *cl = [[SMUProfile shared] costumeLineForId:item];
               id ri = SMUConfig()[@"portal_return_inventory"];
