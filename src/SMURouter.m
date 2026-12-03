@@ -1903,6 +1903,18 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             NSMutableDictionary *pt2 = [secs[@"Portals"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"Portals"] : [NSMutableDictionary dictionary];
                             pt2[@"Special"] = list; secs[@"Portals"] = pt2;
                         }
+                        {   // Добавляем в Special порталы Uncommon/Rare/Epic (если их там нет), чтобы выданный ваучер можно было открыть в магазине.
+                            NSMutableDictionary *ptx = [secs[@"Portals"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"Portals"] : [NSMutableDictionary dictionary];
+                            NSMutableArray *spx = [ptx[@"Special"] isKindOfClass:[NSArray class]] ? [NSMutableArray arrayWithArray:ptx[@"Special"]] : [NSMutableArray array];
+                            NSArray *extra = [NSJSONSerialization JSONObjectWithData:[kSMUExtraSpecialJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+                            NSInteger added = 0;
+                            for (NSDictionary *ep in ([extra isKindOfClass:[NSArray class]] ? extra : @[])) {
+                                BOOL have = NO;
+                                for (NSDictionary *x in spx) { if ([x isKindOfClass:[NSDictionary class]] && [x[@"Name"] isEqualToString:ep[@"Name"]]) { have = YES; break; } }
+                                if (!have) { [spx addObject:ep]; added++; }
+                            }
+                            if (added) { ptx[@"Special"] = spx; secs[@"Portals"] = ptx; SMULog(@"   -> GetGameData: в Special добавлено порталов Uncommon/Rare/Epic: %ld", (long)added); }
+                        }
                         root2[@"sections"] = secs;
     root2[@"GameVersion"] = @"4.6.0";   // версия игры (как в Backup игры); Version/Version в секциях — полная строка сборки
                         // Колбэк GetGameData (0x1007b3828) разбирает "sections" только при флаге успеха; флаг берётся из целого "success" (как у RankUp).
@@ -1961,6 +1973,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if ((![raw isKindOfClass:[NSArray class]] || !raw.count) && useVoucher) {   // портал Special (Uncommon/Rare/Epic): пул из GameData.json
                 static id gdv = nil; if (!gdv) { NSData *dd = SMULoadResource(@"GameData.json"); gdv = dd ? [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil] : @0; }
                 NSDictionary *def = [gdv isKindOfClass:[NSDictionary class]] ? SMUFindPortalDef(gdv[@"Portals"] ?: gdv, pn) : nil;
+                if (!def) { id ex = [NSJSONSerialization JSONObjectWithData:[kSMUExtraSpecialJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]; def = SMUFindPortalDef(ex, pn); }
                 for (id g in def[@"RewardObject"]) if ([g isKindOfClass:[NSArray class]] && [g count]) { raw = g; break; }
             }
             if (![raw isKindOfClass:[NSArray class]] || !raw.count) { SMULog(@"   -> портал %@: пула нет в GameData, беру Portal_Standard_00", pn); raw = allPools[@"Portal_Standard_00"]; }
