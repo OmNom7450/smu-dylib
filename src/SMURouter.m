@@ -1909,11 +1909,14 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             NSArray *extra = [NSJSONSerialization JSONObjectWithData:[kSMUExtraSpecialJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
                             NSInteger added = 0;
                             for (NSDictionary *ep in ([extra isKindOfClass:[NSArray class]] ? extra : @[])) {
-                                BOOL have = NO;
-                                for (NSDictionary *x in spx) { if ([x isKindOfClass:[NSDictionary class]] && [x[@"Name"] isEqualToString:ep[@"Name"]]) { have = YES; break; } }
-                                if (have || SMUPortalVoucherCount(ep[@"Name"]) <= 0) continue;   // показываем только порталы, на которые есть ваучер
-                                NSMutableDictionary *epm = [NSMutableDictionary dictionaryWithDictionary:ep]; epm[@"Priority"] = @(9000);
-                                [spx addObject:epm]; added++;
+                                NSString *epn = ep[@"Name"];
+                                if (SMUPortalVoucherCount(epn) <= 0) continue;   // показываем только порталы, на которые есть ваучер
+                                NSInteger idx = NSNotFound;
+                                for (NSUInteger i = 0; i < spx.count; i++) { id x = spx[i]; if ([x isKindOfClass:[NSDictionary class]] && [x[@"Name"] isEqualToString:epn]) { idx = (NSInteger)i; break; } }
+                                NSMutableDictionary *epm = [NSMutableDictionary dictionaryWithDictionary:(idx != NSNotFound ? spx[idx] : ep)];
+                                epm[@"Priority"] = @(9000);   // выше Reinforcements (110) — проверка гипотезы «вкладка показывает порталы с наибольшим приоритетом»
+                                if (idx != NSNotFound) spx[idx] = epm; else [spx addObject:epm];
+                                added++; SMULog(@"   -> GetGameData: портал %@ в Special: %@, Priority=9000", epn, idx != NSNotFound ? @"уже был, приоритет поднят" : @"добавлен");
                             }
                             if (added) { ptx[@"Special"] = spx; secs[@"Portals"] = ptx; SMULog(@"   -> GetGameData: в Special добавлено порталов Uncommon/Rare/Epic: %ld", (long)added); }
                         }
