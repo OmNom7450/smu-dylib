@@ -1257,9 +1257,46 @@ static NSDictionary *SMUFindPortalDef(id o, NSString *name) {
 // по одному взвешенному выбору из каждой непустой группы RewardObject; костюм выдаётся тем же путём, что и при открытии портала.
 // OpenPortal.php и SMUGrantCostumeNow не изменяются, вызывается только готовая обёртка SMUGrantCostumeInGame.
 static void SMUGrantPortalReward(NSString *pname, int32_t n) {
-    // Награда-портал = N ваучеров: следующее открытие этого портала не списывает ISO-8/пузырьки (см. OpenPortal).
-    SMUPortalVoucherAdd(pname, MAX(n, 1));
-    SMULog(@"   -> ежедневный бонус: ваучер на портал %@ x%d выдан — откройте портал в магазине бесплатно", pname, MAX(n, 1));
+    // Награда-портал ежедневного бонуса ("Portal_X:N"): N раз открываем портал сразу — по одному выбору из каждой непустой группы RewardObject.
+    // Режим «уникальность»: костюмы, которые бонус уже выдавал (smu_portal_given), пропускаем, пока в группе есть невыданные; когда выданы все — выбор по весам.
+    static id gd = nil;
+    if (!gd) { NSData *d = SMULoadResource(@"GameData.json"); gd = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : @0; }
+    NSDictionary *def = [gd isKindOfClass:[NSDictionary class]] ? SMUFindPortalDef(gd[@"Portals"] ?: gd, pname) : nil;
+    if (!def) { id ex = [NSJSONSerialization JSONObjectWithData:[kSMUExtraSpecialJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]; def = SMUFindPortalDef(ex, pname); }
+    NSArray *groups = [def[@"RewardObject"] isKindOfClass:[NSArray class]] ? def[@"RewardObject"] : nil;
+    if (!groups) { SMULog(@"   -> ежедневный бонус: портал %@ не найден в GameData.json — награда не выдана", pname); return; }
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSMutableArray *given = [[ud arrayForKey:@"smu_portal_given"] mutableCopy] ?: [NSMutableArray array];
+    for (int32_t i = 0; i < MAX((int32_t)n, (int32_t)1); i++) {
+        for (id g in groups) {
+            if (![g isKindOfClass:[NSArray class]] || [g count] == 0) continue;
+            NSMutableArray *cand = [NSMutableArray array];
+            for (NSArray *e in g) {
+                if (![e isKindOfClass:[NSArray class]] || e.count < 2) continue;
+                NSString *nm = [[e[0] componentsSeparatedByString:@":"] firstObject];
+                if (![nm hasPrefix:@"Costume_"] || ![given containsObject:nm]) [cand addObject:e];
+            }
+            BOOL allGiven = (cand.count == 0);
+            if (allGiven) for (NSArray *e in g) if ([e isKindOfClass:[NSArray class]] && e.count >= 2) [cand addObject:e];
+            if (!cand.count) continue;
+            double tot = 0; for (NSArray *e in cand) tot += [e[1] doubleValue];
+            double r = ((double)arc4random() / (double)UINT32_MAX) * tot, acc = 0; NSString *pick = nil;
+            for (NSArray *e in cand) { acc += [e[1] doubleValue]; pick = e[0]; if (r <= acc) break; }
+            NSArray *pp = [pick componentsSeparatedByString:@":"];
+            if (pp.count != 2) continue;
+            NSInteger cnt = [pp[1] integerValue];
+            if ([pp[0] hasPrefix:@"Costume_"]) {
+                NSString *e = SMUGrantCostumeInGame(pp[0], cnt);
+                SMULog(@"   -> ежедневный бонус: портал %@ -> костюм %@ x%ld%@%@", pname, pp[0], (long)cnt, allGiven ? @" (все уже выдавались — повтор)" : @" (уникальный)", e ? [@" — ОШИБКА: " stringByAppendingString:e] : @"");
+                if (!e && ![given containsObject:pp[0]]) [given addObject:pp[0]];
+            } else {
+                SMULog(@"   -> ежедневный бонус: портал %@ -> %@", pname, pick);
+                NSMutableDictionary *tmp = [NSMutableDictionary dictionary];
+                SMUGrantRewardString(pick, tmp);
+            }
+        }
+    }
+    [ud setObject:given forKey:@"smu_portal_given"]; [ud synchronize];
 }
 static void SMUGrantRewardString(NSString *rw, NSMutableDictionary *iv) {
     NSArray *pr = [rw componentsSeparatedByString:@":"];
