@@ -616,6 +616,19 @@ static void SMUPortalVoucherAdd(NSString *name, NSInteger delta) {
 
 // Оплата открытия портала: Portal_Standard_00 — 3000 пузырьков (Coins), Portal_Premium_00 — 25 ISO-8 (Cash).
 // Баланс ищем в памяти игры (Cash = адрес Coins - 4); если не нашли — берём из копии Backup.php. Возвращает nil при успехе или причину отказа.
+// Баланс напрямую по объекту профиля игры: root = getSp().a (0x10017d4b0), профиль — shared_ptr в [root+0x960], coins = [profile+0x100],
+// cash = [profile+0xfc] (подтверждено логом: «coins там=55542» совпало с Backup.php). Не требует Backup.php.
+static uintptr_t SMUProfileCoinsAddr(void) {
+    typedef struct { uint64_t a, b, c; } SMUSpBig;
+    intptr_t sl = _dyld_get_image_vmaddr_slide(0);
+    SMUSpBig (*getSp)(void) = (SMUSpBig (*)(void))(0x10017d4b0 + sl);
+    uintptr_t root = (uintptr_t)getSp().a, prof = 0; int32_t coins = -1, cash = -1;
+    if (!root || !SMURead(root + 0x960, &prof, 8) || !prof) return 0;
+    if (!SMURead(prof + 0x100, &coins, 4) || !SMURead(prof + 0xfc, &cash, 4)) return 0;
+    if (coins < 0 || coins >= 100000000 || cash < 0 || cash >= 1000000) return 0;
+    return prof + 0x100;
+}
+
 static NSString *SMUChargePortal(NSString *portal) {
     static NSDictionary *tbl = nil;
     if (!tbl) tbl = @{@"Portal_Premium_00": @[@YES, @25], @"Portal_Standard_00": @[@NO, @3000],
@@ -631,6 +644,7 @@ static NSString *SMUChargePortal(NSString *portal) {
         int nh = 0; uintptr_t a = SMUFindCoinsByProfileLayout((int32_t)[bp[@"Cash"] integerValue], (int32_t)[bp[@"Coins"] integerValue], (int32_t)[bp[@"Keys"] integerValue], &nh);
         if (a) { gCoinAddr = a; gCoinExpected = (int32_t)[bp[@"Coins"] integerValue]; }
     }
+    if (!gCoinAddr) { uintptr_t pa = SMUProfileCoinsAddr(); if (pa) { gCoinAddr = pa; SMULog(@"   -> баланс найден по объекту профиля игры: 0x%lx", (unsigned long)pa); } }
     if (!gCoinAddr) { int nh = 0; uintptr_t a = SMUFindProfileHeuristic(&nh); if (a) gCoinAddr = a; }
     int32_t coins = 0, ca = 0; BOOL live = NO;
     if (gCoinAddr && SMURead(gCoinAddr, &coins, 4) && SMURead(gCoinAddr - 4, &ca, 4) && coins >= 0 && coins < 100000000 && ca >= 0 && ca < 1000000) live = YES;
@@ -661,6 +675,7 @@ static NSString *SMUAddCurrency(BOOL cash, int32_t amount) {
         int nh = 0; uintptr_t a = SMUFindCoinsByProfileLayout((int32_t)[bp[@"Cash"] integerValue], (int32_t)[bp[@"Coins"] integerValue], (int32_t)[bp[@"Keys"] integerValue], &nh);
         if (a) { gCoinAddr = a; gCoinExpected = (int32_t)[bp[@"Coins"] integerValue]; }
     }
+    if (!gCoinAddr) { uintptr_t pa = SMUProfileCoinsAddr(); if (pa) { gCoinAddr = pa; SMULog(@"   -> баланс найден по объекту профиля игры: 0x%lx", (unsigned long)pa); } }
     if (!gCoinAddr) { int nh = 0; uintptr_t a = SMUFindProfileHeuristic(&nh); if (a) gCoinAddr = a; }
     int32_t coins = 0, ca = 0;
     if (gCoinAddr && SMURead(gCoinAddr, &coins, 4) && SMURead(gCoinAddr - 4, &ca, 4) && coins >= 0 && coins < 100000000 && ca >= 0 && ca < 1000000) {
