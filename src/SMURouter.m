@@ -943,6 +943,15 @@ static void SMUFixTimerPortals(void) {
                 SMULogFlush();
             }
         }
+        {   // ДИАГНОСТИКА: слова менеджера M+0x90..0x100 (векторы начало/конец) — ищем вектор «имеющихся» порталов со счётчиками.
+            static BOOL mdone; if (!mdone) {
+                NSMutableString *d = [NSMutableString string];
+                for (int o = 0x90; o < 0x100; o += 8) { uint64_t w = 0; if (SMURead(M + o, &w, 8)) [d appendFormat:@"%x:%llx ", o, w]; }
+                uint64_t b0 = 0, e0 = 0; SMURead(M + 0xb0, &b0, 8); SMURead(M + 0xb8, &e0, 8);
+                SMULog(@"   -> МЕНЕДЖЕР M=0x%lx: %@ | вектор0 элементов=%lld", (unsigned long)M, d, (e0 >= b0 && b0) ? (long long)((e0 - b0) / 16) : -1LL);
+                if (b0 && e0 > b0) { mdone = YES; } SMULogFlush();
+            }
+        }
         int seen = 0, vipSeen = 0;
         for (int vi = 0; vi < 2; vi++) {
             uintptr_t b = 0, e = 0;
