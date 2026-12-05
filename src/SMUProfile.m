@@ -114,7 +114,7 @@
             NSDictionary *v = [ud dictionaryForKey:@"smu_portal_vouchers"];
             for (NSString *k in v) { NSInteger c = [v[k] integerValue]; if (c > 0) inv[k] = @(c); }
             m[@"inventory"] = inv;
-            SMULog(@"   -> ТЕСТ inventory: Portal_Uncommon=%@ Portal_Rare=%@ Portal_Epic=%@ Portal_Vip_Silver=%@", inv[@"Portal_Uncommon"], inv[@"Portal_Rare"], inv[@"Portal_Epic"], inv[@"Portal_Vip_Silver"]);
+            SMULog(@"   -> ТЕСТ inventory: Uncommon=%@ Rare=%@ Epic=%@ Vip_Silver=%@ Titan=%@ Titan6=%@ Unlimited_08=%@ Titan_ALL=%@", inv[@"Portal_Uncommon"], inv[@"Portal_Rare"], inv[@"Portal_Epic"], inv[@"Portal_Vip_Silver"], inv[@"Portal_Titan"], inv[@"Portal_Titan6"], inv[@"Portal_Unlimited_08"], inv[@"Portal_Titan_ALL"]);
         }
         NSMutableArray *mail = [NSMutableArray array];
         BOOL changed = NO;
