@@ -81,10 +81,7 @@
 
 // inventory для ответов игре: баланс (coins, cash, keys, lootbox_*) + порталы-награды "Portal_Uncommon": 1, "Portal_Rare", "Portal_Epic", "Portal_Vip_Silver" (ваучеры).
 - (NSDictionary *)inventoryWithPortals {
-    NSMutableDictionary *inv = [NSMutableDictionary dictionaryWithDictionary:_inventory];
-    NSDictionary *v = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"smu_portal_vouchers"];
-    for (NSString *k in v) { NSInteger c = [v[k] integerValue]; if (c > 0) inv[k] = @(c); }
-    return inv;
+    return [_inventory copy];   // порталы в inventory не пишем: игра их не принимает, а лишние ключи ломали ответы
 }
 
 - (NSDictionary *)startDocumentConsumingMail:(BOOL)consume {
@@ -105,12 +102,6 @@
         { // Активная Паучья операция (ключ "_spideyOps" разбирает игра: Id, timeStart, timeEnd, Reward, index); хранится в настройках между запусками.
             id ops = [[NSUserDefaults standardUserDefaults] objectForKey:@"smu_ops_state"];
             if ([ops isKindOfClass:[NSDictionary class]] && [ops[@"Id"] integerValue] > 0) m[@"_spideyOps"] = ops;
-        }
-        { // Порталы-награды ежедневного бонуса лежат в inventory как "Portal_Uncommon": 1 (ваучеры из smu_portal_vouchers).
-            NSDictionary *v = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"smu_portal_vouchers"];
-            NSMutableDictionary *inv = [NSMutableDictionary dictionaryWithDictionary:m[@"inventory"]];
-            for (NSString *k in v) { NSInteger c = [v[k] integerValue]; if (c > 0) inv[k] = @(c); }
-            m[@"inventory"] = inv;
         }
         NSMutableArray *mail = [NSMutableArray array];
         BOOL changed = NO;

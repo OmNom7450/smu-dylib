@@ -1962,23 +1962,6 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             NSMutableDictionary *pt2 = [secs[@"Portals"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"Portals"] : [NSMutableDictionary dictionary];
                             pt2[@"Special"] = list; secs[@"Portals"] = pt2;
                         }
-                        {   // Добавляем в Special порталы Uncommon/Rare/Epic (если их там нет), чтобы выданный ваучер можно было открыть в магазине.
-                            NSMutableDictionary *ptx = [secs[@"Portals"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"Portals"] : [NSMutableDictionary dictionary];
-                            NSMutableArray *spx = [ptx[@"Special"] isKindOfClass:[NSArray class]] ? [NSMutableArray arrayWithArray:ptx[@"Special"]] : [NSMutableArray array];
-                            NSArray *extra = [NSJSONSerialization JSONObjectWithData:[kSMUExtraSpecialJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-                            NSInteger added = 0;
-                            for (NSDictionary *ep in ([extra isKindOfClass:[NSArray class]] ? extra : @[])) {
-                                NSString *epn = ep[@"Name"];
-                                if (SMUPortalVoucherCount(epn) <= 0) continue;   // показываем только порталы, на которые есть ваучер
-                                NSInteger idx = NSNotFound;
-                                for (NSUInteger i = 0; i < spx.count; i++) { id x = spx[i]; if ([x isKindOfClass:[NSDictionary class]] && [x[@"Name"] isEqualToString:epn]) { idx = (NSInteger)i; break; } }
-                                NSMutableDictionary *epm = [NSMutableDictionary dictionaryWithDictionary:(idx != NSNotFound ? spx[idx] : ep)];
-                                epm[@"Priority"] = @(9000);   // выше Reinforcements (110) — проверка гипотезы «вкладка показывает порталы с наибольшим приоритетом»
-                                if (idx != NSNotFound) spx[idx] = epm; else [spx addObject:epm];
-                                added++; SMULog(@"   -> GetGameData: портал %@ в Special: %@, Priority=9000", epn, idx != NSNotFound ? @"уже был, приоритет поднят" : @"добавлен");
-                            }
-                            if (added) { ptx[@"Special"] = spx; secs[@"Portals"] = ptx; SMULog(@"   -> GetGameData: в Special добавлено порталов Uncommon/Rare/Epic: %ld", (long)added); }
-                        }
                         root2[@"sections"] = secs;
     root2[@"GameVersion"] = @"4.6.0";   // версия игры (как в Backup игры); Version/Version в секциях — полная строка сборки
                         // Колбэк GetGameData (0x1007b3828) разбирает "sections" только при флаге успеха; флаг берётся из целого "success" (как у RankUp).
