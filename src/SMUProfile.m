@@ -103,6 +103,19 @@
             id ops = [[NSUserDefaults standardUserDefaults] objectForKey:@"smu_ops_state"];
             if ([ops isKindOfClass:[NSDictionary class]] && [ops[@"Id"] integerValue] > 0) m[@"_spideyOps"] = ops;
         }
+        { // ТЕСТ (как в Android-моде): порталы в inventory стартового документа — "ID портала": количество. Только здесь, не в балансах/покупках.
+            NSMutableDictionary *inv = [NSMutableDictionary dictionaryWithDictionary:m[@"inventory"]];
+            for (NSString *z in @[@"Portal_Premium_01", @"Portal_Unlimited_08", @"Portal_Unlimited_09", @"Portal_Unlimited_10", @"Portal_Unlimited_11", @"Portal_Unlimited_12", @"Portal_Unlimited_13",
+                                   @"Portal_Titan", @"Portal_Titan1", @"Portal_Titan2", @"Portal_Titan3", @"Portal_Titan4", @"Portal_Titan5", @"Portal_Titan6", @"Portal_Titan_ALL", @"Portal_Legendary"])
+                if (!inv[z]) inv[z] = @0;
+            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+            NSDictionary *test = [ud objectForKey:@"smu_portal_test_off"] ? @{} : @{@"Portal_Uncommon": @1, @"Portal_Rare": @1, @"Portal_Epic": @1, @"Portal_Vip_Silver": @1};
+            for (NSString *k in test) inv[k] = test[k];
+            NSDictionary *v = [ud dictionaryForKey:@"smu_portal_vouchers"];
+            for (NSString *k in v) { NSInteger c = [v[k] integerValue]; if (c > 0) inv[k] = @(c); }
+            m[@"inventory"] = inv;
+            SMULog(@"   -> ТЕСТ inventory: Portal_Uncommon=%@ Portal_Rare=%@ Portal_Epic=%@ Portal_Vip_Silver=%@", inv[@"Portal_Uncommon"], inv[@"Portal_Rare"], inv[@"Portal_Epic"], inv[@"Portal_Vip_Silver"]);
+        }
         NSMutableArray *mail = [NSMutableArray array];
         BOOL changed = NO;
         NSArray *all = [_start[@"_mail"] isKindOfClass:[NSArray class]] ? _start[@"_mail"] : @[];
