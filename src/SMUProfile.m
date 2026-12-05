@@ -109,7 +109,7 @@
                                    @"Portal_Titan", @"Portal_Titan1", @"Portal_Titan2", @"Portal_Titan3", @"Portal_Titan4", @"Portal_Titan5", @"Portal_Titan6", @"Portal_Titan_ALL", @"Portal_Legendary"])
                 if (!inv[z]) inv[z] = @0;
             NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-            NSDictionary *test = [ud objectForKey:@"smu_portal_test_off"] ? @{} : @{@"Portal_Uncommon": @1, @"Portal_Rare": @1, @"Portal_Epic": @1, @"Portal_Vip_Silver": @1};
+            NSDictionary *test = [ud objectForKey:@"smu_portal_test_off"] ? @{} : @{@"Portal_Uncommon": @1, @"Portal_Rare": @1, @"Portal_Epic": @1, @"Portal_Vip_Silver": @1, @"Portal_Titan": @1, @"Portal_Titan6": @1, @"Portal_Unlimited_08": @1, @"Portal_Titan_ALL": @1};
             for (NSString *k in test) inv[k] = test[k];
             NSDictionary *v = [ud dictionaryForKey:@"smu_portal_vouchers"];
             for (NSString *k in v) { NSInteger c = [v[k] integerValue]; if (c > 0) inv[k] = @(c); }
