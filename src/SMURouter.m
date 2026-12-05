@@ -975,6 +975,11 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
         uintptr_t I2 = (uintptr_t)[found[w] unsignedLongLongValue], H = (uintptr_t)[donors[dn[di++]] unsignedLongLongValue];
         uint64_t strong = 0; SMURead(I2 - 0x18 + 8, &strong, 8);
         *(uint64_t *)(I2 - 0x18 + 8) = strong + 1;        // лишняя ссылка: запись теперь тоже владеет определением
+        {   // у видимых порталов (Mystery/Timer/Standard) по +0x20 копия имени (std::string, 24 байта) и [+0x140]=1; у «загрузочных» определений этого нет
+            uint64_t z[3] = {0, 0, 0}; SMURead(I2 + 0x20, z, 24);
+            if (!z[0] && !z[1] && !z[2]) { uint64_t nmcopy[3]; if (SMURead(I2 + 8, nmcopy, 24) && (((uint8_t *)nmcopy)[23] & 0x80) == 0) memcpy((void *)(I2 + 0x20), nmcopy, 24); }
+            uint64_t f140 = 0; if (SMURead(I2 + 0x140, &f140, 8) && f140 == 0) *(uint64_t *)(I2 + 0x140) = 1;
+        }
         *(uint64_t *)(H) = I2; *(uint64_t *)(H + 8) = I2 - 0x18; *(int32_t *)(H + 0x10) = 1;
         SMULog(@"   -> ТЫК: запись %@ (H=0x%lx) теперь показывает %@ (I=0x%lx), счётчик=1", dn[di - 1], (unsigned long)H, w, (unsigned long)I2); SMULogFlush();
     }
