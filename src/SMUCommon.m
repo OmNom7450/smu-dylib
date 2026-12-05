@@ -43,7 +43,9 @@ void SMULog(NSString *fmt, ...) {
             NSString *path = [dirs[0] stringByAppendingPathComponent:@"smu_mock.log"];
             NSFileManager *fm = [NSFileManager defaultManager];
             NSDictionary *attr = [fm attributesOfItemAtPath:path error:nil];
-            if ([attr fileSize] > 2 * 1024 * 1024) [fm removeItemAtPath:path error:nil];
+            static BOOL fresh = NO;   // новый запуск игры — новый лог (иначе начало запуска стирается при переполнении)
+            if (!fresh) { fresh = YES; [fm removeItemAtPath:path error:nil]; attr = nil; }
+            if ([attr fileSize] > 12 * 1024 * 1024) [fm removeItemAtPath:path error:nil];
             if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
             NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:path];
             if (!h) return;
