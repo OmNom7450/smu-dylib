@@ -926,7 +926,7 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     if ([[NSUserDefaults standardUserDefaults] objectForKey:@"smu_portal_poke_off"]) { done = YES; return; }
     uintptr_t b = 0, e = 0;
     if (!SMURead(M + 0xc8, &b, 8) || !SMURead(M + 0xd0, &e, 8) || !SMUPtrOK(b) || e < b || e - b > 16 * 4096) return;
-    uint64_t vtI = 0; NSMutableDictionary *donors = [NSMutableDictionary dictionary];
+    uint64_t vtI = 0; uintptr_t mysH = 0, mysI = 0; NSMutableDictionary *donors = [NSMutableDictionary dictionary];
     NSMutableSet *have = [NSMutableSet set];
     for (uintptr_t el = b; el < e; el += 16) {
         uintptr_t H = 0, I = 0;
@@ -936,6 +936,7 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
         NSString *name = SMUReadStdString((uintptr_t)nm); if (!name) continue;
         [have addObject:name];
         if (!vtI) vtI = v;
+        if ([name isEqualToString:@"Portal_Mystery"]) { mysH = H; mysI = I; }
         if ([name hasPrefix:@"Portal_Timer_"] && ![name isEqualToString:@"Portal_Timer_00"]) donors[name] = @(H);
     }
     if (!vtI || !donors.count) return;
@@ -982,6 +983,33 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
         }
         *(uint64_t *)(H) = I2; *(uint64_t *)(H + 8) = I2 - 0x18; *(int32_t *)(H + 0x10) = 1;
         SMULog(@"   -> ТЫК: запись %@ (H=0x%lx) теперь показывает %@ (I=0x%lx), счётчик=1", dn[di - 1], (unsigned long)H, w, (unsigned long)I2); SMULogFlush();
+    }
+    // РАЗВЕДКА (только чтение): кто ещё держит ссылки на запись H и определение I у Portal_Mystery — так найдём списки вкладок экрана магазина.
+    if (mysH && mysI) {
+        SMULog(@"   -> РАЗВЕДКА: Mystery H=0x%lx I=0x%lx, ищу ссылки в куче", (unsigned long)mysH, (unsigned long)mysI); SMULogFlush();
+        vm_address_t ad = 0; int hits = 0;
+        while (hits < 40) {
+            vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+            if (vm_region_64(mach_task_self(), &ad, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
+                size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk);
+                for (size_t off = 0; off < size && hits < 40; off += chunk) {
+                    size_t n = MIN(chunk, (size_t)size - off); vm_size_t got = 0;
+                    if (vm_read_overwrite(mach_task_self(), ad + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
+                    for (size_t i = 0; i + 8 <= got && hits < 40; i += 8) {
+                        uint64_t w = *(uint64_t *)(buf + i);
+                        if (w != mysH && w != mysI) continue;
+                        uintptr_t at = (uintptr_t)ad + off + i;
+                        NSMutableString *d = [NSMutableString string];
+                        for (int k = -6; k <= 6; k++) { uint64_t x = 0; if (SMURead(at + k * 8, &x, 8)) [d appendFormat:@"%s%llx ", k == 0 ? "[" : "", (unsigned long long)x]; }
+                        SMULog(@"   -> РАЗВЕДКА: %@ найден по 0x%lx: %@", w == mysH ? @"H" : @"I", (unsigned long)at, d); hits++;
+                    }
+                }
+                free(buf);
+            }
+            ad += size;
+        }
+        SMULog(@"   -> РАЗВЕДКА: ссылок найдено %d", hits); SMULogFlush();
     }
 }
 static void SMUFixTimerPortals(void) {
