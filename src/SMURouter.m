@@ -444,9 +444,10 @@ static int SMULoadPowerSlot(void) {
 static NSString *SMUReadStdString(uintptr_t sp);
 
 static int32_t SMULeagueForPower(double power) {
+    // Лига по командной силе: [порог лиги i, следующий порог) -> лига i. Лиги 0..15, от 11000 — лига 15.
     static const double kThresholds[16] = {
-        0.0, 30.0, 80.0, 140.0, 205.0, 280.0, 365.0, 460.0,
-        500.0, 610.0, 720.0, 830.0, 1250.0, 2000.0, 4000.0, 6000.0
+        0.0, 30.0, 80.0, 140.0, 205.0, 280.0, 390.0, 500.0,
+        610.0, 720.0, 830.0, 1200.0, 2000.0, 4000.0, 7000.0, 11000.0
     };
     int32_t lg = 0;
     for (int32_t i = 1; i < 16; i++) {
