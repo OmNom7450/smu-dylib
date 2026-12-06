@@ -75,6 +75,14 @@
     }
 }
 
+// Фрагменты героя: inventory["Piece_ID"] = 0..999 (1000 фрагментов = 1 карта, списывается 1000, остаток сохраняется).
+- (NSInteger)pieceCountForId:(NSString *)pid {
+    @synchronized (self) { return [_inventory[pid] integerValue]; }
+}
+- (void)setPieceCount:(NSInteger)n forId:(NSString *)pid {
+    @synchronized (self) { _inventory[pid] = @(MAX(n, 0)); [self save]; }
+}
+
 - (NSDictionary *)inventory {
     @synchronized (self) { return [_inventory copy]; }
 }

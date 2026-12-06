@@ -23,6 +23,8 @@
 
 // Костюмы игрока в строгом формате "ID:cards:rank:timestamp:spidey_power,seed,stamina".
 // Хранятся в inventory["Costumes"] (ключ "inventory", не "_inventory") и уходят игре в документе профиля.
+- (NSInteger)pieceCountForId:(NSString *)pid;
+- (void)setPieceCount:(NSInteger)n forId:(NSString *)pid;
 - (NSString *)costumeLineForId:(NSString *)sid;
 - (void)setCostumeLine:(NSString *)line forId:(NSString *)sid;
 

@@ -1729,6 +1729,10 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
     });
     return nil;
 }
+static id gdvForPieces(void) {
+    static id g = nil; if (!g) { NSData *dd = SMULoadResource(@"GameData.json"); g = dd ? [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil] : @0; }
+    return g;
+}
 // Возвращает nil, если апгрейд разрешён (и применяет его к сохранённому состоянию), иначе — причину отказа.
 static NSString *SMUCheckAndApplyRankUp(NSString *sid) {
     NSMutableDictionary *inv = gSMUBackup[@"Inventory"], *prof = gSMUBackup[@"Profile"];
@@ -2278,11 +2282,34 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 @"success": @1,
                 @"processedRewards": @[@{@"item": item, @"Amount": amt, @"quantity": amt}]}];
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
+            BOOL isPiece = [item hasPrefix:@"Piece_"];
+            if (isPiece) {
+                // Осколки героя: копятся в smu_pieces; при достижении порога из GameData (Characters.Pieces) выдаётся сам герой.
+                // Правило: inventory["Piece_ID"] = 0..999; каждые 1000 фрагментов = 1 карта героя, списывается 1000, остаток сохраняется.
+                NSInteger tot = [[SMUProfile shared] pieceCountForId:item] + [amt integerValue];
+                NSString *hero = nil;
+                id gd2 = gdvForPieces();
+                NSArray *chars = [gd2 isKindOfClass:[NSDictionary class]] ? gd2[@"Characters"] : nil;
+                for (NSDictionary *ch in chars)
+                    if ([ch[@"PieceName"] isEqual:item]) { hero = ch[@"Name"]; break; }
+                NSInteger need = 1000, cardsOut = hero ? tot / need : 0;
+                if (cardsOut > 0) {
+                    tot -= cardsOut * need;
+                    NSString *ge = SMUGrantCostumeInGame(hero, cardsOut);
+                    SMULog(@"   -> портал: фрагменты %@ -> карт героя %@: %ld (списано %ld) %@", item, hero, (long)cardsOut, (long)(cardsOut * need), ge ?: @"");
+                }
+                [[SMUProfile shared] setPieceCount:tot forId:item];
+                SMULoadBackupIfNeeded();
+                if ([gSMUBackup[@"Inventory"] isKindOfClass:[NSMutableDictionary class]]) { gSMUBackup[@"Inventory"][item] = @(tot); SMUSaveBackup(); }
+                SMULog(@"   -> портал: фрагменты %@ = %ld", item, (long)tot);
+                rv[@"inventory"] = @{item: @(tot)};
+            } else {
             { NSString *ge = SMUGrantCostumeInGame(item, [amt integerValue]); if (ge) SMULog(@"   -> портал: выдача не удалась: %@", ge); }
+            }
             if (useVoucher) SMUPortalVoucherAdd(pn, -1);
             SMUPokeConsume(pn);
             { // Обновлённая строка костюма из профиля сервера — в ответ портала (отключить: "portal_return_inventory": false)
-              NSString *cl = [[SMUProfile shared] costumeLineForId:item];
+              NSString *cl = isPiece ? nil : [[SMUProfile shared] costumeLineForId:item];
               id ri = SMUConfig()[@"portal_return_inventory"];
               if (cl && !([ri isKindOfClass:[NSNumber class]] && ![ri boolValue])) { rv[@"inventory"] = @{@"Costumes": @{item: cl}}; SMULog(@"   -> в ответе портала inventory.Costumes: %@", cl); } }
             SMULog(@"   -> portal OpenPortal %@ content_id=%@ -> награда %@ x%@ ", preq[@"portal_name"], preq[@"content_id"], item, amt);
