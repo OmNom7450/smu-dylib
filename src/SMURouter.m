@@ -2170,7 +2170,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                   return SMUPortalResponseRaw(e);
               } }
             NSArray *raw = allPools[pn];
-            if ((![raw isKindOfClass:[NSArray class]] || !raw.count) && useVoucher) {   // портал Special (Uncommon/Rare/Epic): пул из GameData.json
+            if (![raw isKindOfClass:[NSArray class]] || !raw.count) {   // портал Special (Uncommon/Rare/Epic/Titan…, в т.ч. подставленный в магазин): пул из GameData.json
                 static id gdv = nil; if (!gdv) { NSData *dd = SMULoadResource(@"GameData.json"); gdv = dd ? [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil] : @0; }
                 NSDictionary *def = [gdv isKindOfClass:[NSDictionary class]] ? SMUFindPortalDef(gdv[@"Portals"] ?: gdv, pn) : nil;
                 if (!def) { id ex = [NSJSONSerialization JSONObjectWithData:[kSMUExtraSpecialJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]; def = SMUFindPortalDef(ex, pn); }
