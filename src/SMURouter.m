@@ -922,13 +922,17 @@ static void SMUFixServerClock(void) {
 // (запись H: [+0]=указатель на определение I, [+8]=его блок счётчиков = I-0x18, [+0x10]=счётчик «Забрать: N»).
 // Подтверждено на устройстве: Mystery → Titan_ALL показывается как обычная карточка с красной кнопкой «Забрать: N».
 static NSMutableDictionary *gPokeFound;          // имя → адрес определения (найдено в куче)
-static uintptr_t gPokeMysH, gPokeMysI;           // запись и исходное определение Mystery
+static uintptr_t gPokeMysH, gPokeMysI, gPokeVipH;   // gPokeVipH — штатная запись Portal_Vip_Silver (вкладка VIP)           // запись и исходное определение Mystery
 static BOOL gPokeReady;
 static NSString *gPokeShown;                     // что сейчас показано на месте Mystery (nil — исходный Mystery)
 
 // Привести запись Mystery в соответствие с ваучерами: показать первый портал с ваучером > 0, иначе вернуть Mystery.
 static void SMUPokeApply(void) {
     if (!gPokeReady || !gPokeMysH) return;
+    if (gPokeVipH) {   // Vip_Silver — настоящая запись: ваучер = её счётчик «Забрать: N» (0 — обычная карточка с ценой)
+        int32_t nv = (int32_t)SMUPortalVoucherCount(@"Portal_Vip_Silver"), cur = -1; SMURead(gPokeVipH + 0x10, &cur, 4);
+        if (cur != nv) { *(int32_t *)(gPokeVipH + 0x10) = nv; SMULog(@"   -> портал-ваучер: Portal_Vip_Silver счётчик %d -> %d", cur, nv); }
+    }
     NSString *show = nil; NSInteger n = 0;
     for (NSString *nm in @[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"]) {
         NSInteger c = SMUPortalVoucherCount(nm);
@@ -956,7 +960,7 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     static BOOL done = NO; if (done) return;
     uintptr_t b = 0, e = 0;
     if (!SMURead(M + 0xc8, &b, 8) || !SMURead(M + 0xd0, &e, 8) || !SMUPtrOK(b) || e < b || e - b > 16 * 4096) return;
-    uint64_t vtI = 0; uintptr_t mysH = 0, mysI = 0;
+    uint64_t vtI = 0; uintptr_t mysH = 0, mysI = 0, vipH = 0;
     for (uintptr_t el = b; el < e; el += 16) {
         uintptr_t H = 0, I = 0;
         if (!SMURead(el, &H, 8) || !SMUPtrOK(H) || !SMURead(H, &I, 8) || !SMUPtrOK(I)) continue;
@@ -965,6 +969,7 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
         NSString *name = SMUReadStdString((uintptr_t)nm); if (!name) continue;
         if (!vtI) vtI = v;
         if ([name isEqualToString:@"Portal_Mystery"]) { mysH = H; mysI = I; }
+        if ([name isEqualToString:@"Portal_Vip_Silver"]) vipH = H;
     }
     if (!vtI || !mysH) return;
     done = YES;
@@ -1000,7 +1005,9 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
         if (!z[0] && !z[1] && !z[2]) { uint64_t c[3]; if (SMURead(I2 + 8, c, 24) && (((uint8_t *)c)[23] & 0x80) == 0) memcpy((void *)(I2 + 0x20), c, 24); }
         uint64_t f140 = 0; if (SMURead(I2 + 0x140, &f140, 8) && f140 == 0) *(uint64_t *)(I2 + 0x140) = 1;
     }
-    gPokeFound = found; gPokeMysH = mysH; gPokeMysI = mysI; gPokeReady = YES;
+    gPokeFound = found; gPokeMysH = mysH; gPokeMysI = mysI; gPokeVipH = vipH; gPokeReady = YES;
+    // ТЕСТ Vip_Silver: при старте игры досыпаем ваучеры до 3 (для проверки вкладки VIP)
+    { NSInteger have = SMUPortalVoucherCount(@"Portal_Vip_Silver"); if (have < 3) SMUPortalVoucherAdd(@"Portal_Vip_Silver", 3 - have); }
     SMULog(@"   -> портал-ваучер: готово (Mystery H=0x%lx, найдено определений: %@)", (unsigned long)mysH, [found allKeys]); SMULogFlush();
     SMUPokeApply();
 }
@@ -1367,7 +1374,7 @@ static void SMUGrantPortalReward(NSString *pname, int32_t n) {
     // Режим «уникальность»: костюмы, которые бонус уже выдавал (smu_portal_given), пропускаем, пока в группе есть невыданные; когда выданы все — выбор по весам.
     static id gd = nil;
     if (!gd) { NSData *d = SMULoadResource(@"GameData.json"); gd = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : @0; }
-    if ([pname isEqualToString:@"Portal_Uncommon"] || [pname isEqualToString:@"Portal_Rare"] || [pname isEqualToString:@"Portal_Epic"]) {   // вместо костюма — сам портал: карточка «Забрать: N» во вкладке «Специальный»
+    if ([pname isEqualToString:@"Portal_Uncommon"] || [pname isEqualToString:@"Portal_Rare"] || [pname isEqualToString:@"Portal_Epic"] || [pname isEqualToString:@"Portal_Vip_Silver"]) {   // вместо костюма — сам портал: карточка «Забрать: N» во вкладке «Специальный»
         SMUPortalVoucherAdd(pname, MAX((int32_t)n, (int32_t)1));
         SMULog(@"   -> ежедневный бонус: выдан портал %@ x%d (карточка в «Специальный»)", pname, (int)MAX((int32_t)n, (int32_t)1));
         SMUPokeApply();
