@@ -930,7 +930,7 @@ static BOOL gPokeReady;
 // ВИТРИНА (эксперимент): порталы со скриншотов Android-мода показываем при старте. Видимых записей типа «Специальный» у игры всего две,
 // поэтому занимаем неиспользуемые записи Portal_Standard_11..15: их определение подменяется на специальное — вкладка определяет по определению.
 static NSArray *SMUShowcase(void) { return @[@[@"Portal_Titan", @3], @[@"Portal_Titan6", @3], @[@"Portal_Unlimited_09", @3], @[@"Portal_Titan_ALL", @3], @[@"Portal_Unlimited_08", @3]]; }
-static NSArray *SMUShowcaseSlots(void) { return @[@"Portal_Standard_11", @"Portal_Standard_12", @"Portal_Standard_13", @"Portal_Standard_14", @"Portal_Standard_15"]; }
+static NSArray *SMUShowcaseSlots(void) { return @[]; }   // отдельные слоты не работают (вкладка берёт только записи своего списка) — витрина идёт очередью на месте Mystery
 static NSMutableDictionary *gHNames;   // H записи → имя портала (все 52)
 static NSMutableDictionary *gSlotH, *gSlotOrig, *gSlotShown;   // слот → H / исходное I / что показано
 static NSString *gPokeShown;                     // что сейчас показано на месте Mystery (nil — исходный Mystery)
@@ -964,7 +964,9 @@ static void SMUPokeApply(void) {
         }
     }
     NSString *show = nil; NSInteger n = 0;
-    for (NSString *nm in @[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"]) {
+    NSMutableArray *cands = [@[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"] mutableCopy];
+    for (NSArray *sc in SMUShowcase()) [cands addObject:sc[0]];
+    for (NSString *nm in cands) {
         NSInteger c = SMUPortalVoucherCount(nm);
         if (c > 0 && gPokeFound[nm]) { show = nm; n = c; break; }
     }
