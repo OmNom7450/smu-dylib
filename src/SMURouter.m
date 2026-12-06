@@ -1367,7 +1367,7 @@ static void SMUGrantPortalReward(NSString *pname, int32_t n) {
     // Режим «уникальность»: костюмы, которые бонус уже выдавал (smu_portal_given), пропускаем, пока в группе есть невыданные; когда выданы все — выбор по весам.
     static id gd = nil;
     if (!gd) { NSData *d = SMULoadResource(@"GameData.json"); gd = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : @0; }
-    if ([pname isEqualToString:@"Portal_Uncommon"]) {   // вместо костюма — сам портал: карточка «Забрать: N» во вкладке «Специальный»
+    if ([pname isEqualToString:@"Portal_Uncommon"] || [pname isEqualToString:@"Portal_Rare"]) {   // вместо костюма — сам портал: карточка «Забрать: N» во вкладке «Специальный»
         SMUPortalVoucherAdd(pname, MAX((int32_t)n, (int32_t)1));
         SMULog(@"   -> ежедневный бонус: выдан портал %@ x%d (карточка в «Специальный»)", pname, (int)MAX((int32_t)n, (int32_t)1));
         SMUPokeApply();
