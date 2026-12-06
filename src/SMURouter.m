@@ -921,6 +921,20 @@ static void SMUFixServerClock(void) {
 // Ищем их в куче по vtable (берём у любого существующего определения), затем подменяем определение в записях Portal_Timer_xx
 // (запись H: [+0]=указатель на определение I, [+8]=его блок счётчиков = I-0x18, [+0x10]=счётчик «Забрать: N») и ставим счётчик 1.
 // Отключается: NSUserDefaults smu_portal_poke_off. Однократно за запуск.
+// Подставленные в магазин порталы: имя → {H, origI, n}. Нажатие «Забрать» уменьшает счётчик записи (H+0x10); на нуле возвращаем исходное определение (карточка исчезает).
+static NSMutableDictionary *gPokeSlots;
+static void SMUPokeConsume(NSString *pn) {
+    NSMutableDictionary *sl = gPokeSlots[pn]; if (!sl) return;
+    uintptr_t H = (uintptr_t)[sl[@"H"] unsignedLongLongValue]; int n = [sl[@"n"] intValue] - 1; if (n < 0) n = 0;
+    sl[@"n"] = @(n);
+    int32_t before = -1; SMURead(H + 0x10, &before, 4);
+    *(int32_t *)(H + 0x10) = n;
+    if (n == 0) {
+        uintptr_t oi = (uintptr_t)[sl[@"origI"] unsignedLongLongValue];
+        *(uint64_t *)(H) = oi; *(uint64_t *)(H + 8) = oi - 0x18;   // вернули исходный портал (Mystery) на место
+    }
+    SMULog(@"   -> ТЫК: %@ осталось %d (в памяти было %d)%@", pn, n, before, n == 0 ? @", карточка убрана" : @""); SMULogFlush();
+}
 static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     static BOOL done = NO; if (done) return;
     if ([[NSUserDefaults standardUserDefaults] objectForKey:@"smu_portal_poke_off"]) { done = YES; return; }
@@ -998,7 +1012,10 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     if (mysH && found[@"Portal_Titan_ALL"]) {
         uintptr_t I3 = (uintptr_t)[found[@"Portal_Titan_ALL"] unsignedLongLongValue];
         uint64_t strong = 0; SMURead(I3 - 0x18 + 8, &strong, 8); *(uint64_t *)(I3 - 0x18 + 8) = strong + 1;
-        *(uint64_t *)(mysH) = I3; *(uint64_t *)(mysH + 8) = I3 - 0x18; *(int32_t *)(mysH + 0x10) = 1;
+        int nTitan = 3; { id cv = SMUConfig()[@"portal_titan_all_count"]; if ([cv isKindOfClass:[NSNumber class]]) nTitan = [cv intValue]; }
+        if (!gPokeSlots) gPokeSlots = [NSMutableDictionary dictionary];
+        gPokeSlots[@"Portal_Titan_ALL"] = [@{@"H": @(mysH), @"origI": @(mysI), @"n": @(nTitan)} mutableCopy];
+        *(uint64_t *)(mysH) = I3; *(uint64_t *)(mysH + 8) = I3 - 0x18; *(int32_t *)(mysH + 0x10) = nTitan;
         [watch addObject:@[@"Portal_Mystery→Titan_ALL", @(mysH)]];
         SMULog(@"   -> ТЫК2: Mystery (H=0x%lx) подменён на Titan_ALL (I=0x%lx); у доноров [+0x28]=0x%llx (таймер Timer_00)", (unsigned long)mysH, (unsigned long)I3, (unsigned long long)t0timer); SMULogFlush();
     }
@@ -2192,6 +2209,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             { NSString *ge = SMUGrantCostumeInGame(item, [amt integerValue]); if (ge) SMULog(@"   -> портал: выдача не удалась: %@", ge); }
             if (useVoucher) SMUPortalVoucherAdd(pn, -1);
+            SMUPokeConsume(pn);
             { // Обновлённая строка костюма из профиля сервера — в ответ портала (отключить: "portal_return_inventory": false)
               NSString *cl = [[SMUProfile shared] costumeLineForId:item];
               id ri = SMUConfig()[@"portal_return_inventory"];
