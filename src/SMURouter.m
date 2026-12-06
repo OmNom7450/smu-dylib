@@ -1774,17 +1774,10 @@ static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
         if (!target) { SMULog(@"   -> R5: %@ в памяти игры не найден", name); return; }
         *(int32_t *)(target + 0x14) = 0; *(int32_t *)(target + 0x18) = rank; *(float *)(target + 0x28) = mult;
         SMULog(@"   -> R5: %@ в памяти: карты 0, ранг %d, x%.1f", name, rank, mult);
-        // Поле «фрагменты»: ищем смещение, где у героя с известным остатком (из профиля) лежит ровно это число, и пишем туда счётчик цели.
-        NSInteger want = SMUR5Pieces(name); int off = -1;
-        for (NSString *hn in objs) { if ([hn isEqualToString:name]) continue; NSInteger pc = SMUR5Pieces(hn); if (pc <= 0) continue;
-            uintptr_t o = (uintptr_t)[objs[hn] unsignedLongLongValue];
-            for (int d = 0x08; d < 0x90 && off < 0; d += 4) { int32_t v = 0; if (SMURead(o + d, &v, 4) && v == (int32_t)pc && d != 0x14 && d != 0x18) off = d; }
-            if (off >= 0) { SMULog(@"   -> R5: поле фрагментов найдено: +0x%x (у %@ = %ld)", off, hn, (long)pc); break; } }
-        { NSMutableString *dump = [NSMutableString string];
-          for (int d = 0x08; d < 0x60; d += 4) { int32_t v = 0; SMURead(target + d, &v, 4); [dump appendFormat:@" +%x=%d", d, v]; }
-          SMULog(@"   -> R5: объект %@:%@", name, dump); }
-        if (off >= 0) { *(int32_t *)(target + off) = (int32_t)want; SMULog(@"   -> R5: фрагменты %@ = %ld записаны в память (+0x%x)", name, (long)want, off); }
-        else SMULog(@"   -> R5: поле фрагментов не найдено (нет героя с известным остатком в памяти)");
+        // Фрагменты героя: поле +0x10 объекта костюма (геттер 0x100791ff8, сеттер 0x100792030; интерфейс показывает Pieces-[+0x10], PiecesCurrent/PiecesMax).
+        { NSInteger want = SMUR5Pieces(name); int32_t before = 0; SMURead(target + 0x10, &before, 4);
+          *(int32_t *)(target + 0x10) = (int32_t)want;
+          SMULog(@"   -> R5: фрагменты %@ в памяти (+0x10): %d -> %ld", name, before, (long)want); }
         SMULogFlush();
     });
 }
