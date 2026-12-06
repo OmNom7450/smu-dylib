@@ -1752,6 +1752,8 @@ static void SMUR5Register(NSString *sid, NSInteger pieces, BOOL unlock) {
         double rp = [SMURanksTable(SMURarityIndex(sid))[@"RankPower"][0] doubleValue];
         p[2] = @"1"; p[4] = [NSString stringWithFormat:@"%.6f", rp];
     }
+    // Собранный герой без остатка хранится 5-секционно, как у остальных: "ID:0:1:0:19.000000,seed,20" (6-я секция — только пока фрагменты > 0).
+    if ([p[2] integerValue] >= 1 && pieces <= 0) { p[4] = [NSString stringWithFormat:@"%@,%@,%@", p[4], seed, st]; [p removeLastObject]; }
     NSString *nl = [p componentsJoinedByString:@":"];
     SMUStoreCostumeLine(sid, nl);
     SMULog(@"   -> R5: %@ = %@", sid, nl);
