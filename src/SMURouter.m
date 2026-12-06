@@ -1006,8 +1006,6 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
         uint64_t f140 = 0; if (SMURead(I2 + 0x140, &f140, 8) && f140 == 0) *(uint64_t *)(I2 + 0x140) = 1;
     }
     gPokeFound = found; gPokeMysH = mysH; gPokeMysI = mysI; gPokeVipH = vipH; gPokeReady = YES;
-    // ТЕСТ Vip_Silver: при старте игры досыпаем ваучеры до 3 (для проверки вкладки VIP)
-    { NSInteger have = SMUPortalVoucherCount(@"Portal_Vip_Silver"); if (have < 3) SMUPortalVoucherAdd(@"Portal_Vip_Silver", 3 - have); }
     SMULog(@"   -> портал-ваучер: готово (Mystery H=0x%lx, найдено определений: %@)", (unsigned long)mysH, [found allKeys]); SMULogFlush();
     SMUPokeApply();
 }

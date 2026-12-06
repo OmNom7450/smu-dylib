@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r11 (Vip_Silver: ваучеры 3 при старте) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r12 (Vip_Silver: ваучер из бонуса) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();
