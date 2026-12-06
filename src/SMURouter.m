@@ -214,7 +214,11 @@ static void SMULoadBackupIfNeeded(void) {
     NSData *d = [NSData dataWithContentsOfFile:SMUBackupPath()];
     if (!d) return;
     id o = [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil];
-    if ([o isKindOfClass:[NSMutableDictionary class]]) { gSMUBackup = o; SMULog(@"   -> Backup поднят с диска: coins=%@", gSMUBackup[@"Profile"][@"Coins"]); }
+    if ([o isKindOfClass:[NSMutableDictionary class]]) { gSMUBackup = o; SMULog(@"   -> Backup поднят с диска: coins=%@", gSMUBackup[@"Profile"][@"Coins"]);
+        id bc = gSMUBackup[@"Inventory"][@"Costumes"];
+        if ([bc isKindOfClass:[NSDictionary class]]) { NSMutableDictionary *m2 = [bc mutableCopy]; BOOL ch = NO;
+            for (NSString *kk in bc) if ([kk hasPrefix:@"Piece_"]) { [m2 removeObjectForKey:kk]; ch = YES; }
+            if (ch) { gSMUBackup[@"Inventory"][@"Costumes"] = m2; SMULog(@"   -> Backup: удалены ошибочные Piece_* из Costumes"); } } }
 }
 // Оригинальная таблица Ranks из GameData.json: индекс 0 — обычные (_C), индекс 1 — необычные (_UC).
 // Duplicates[r] / DuplicatesSoft[r] — карты / пузырьки для повышения с ранга r на r+1 (-1 — дальше нельзя), RankPower[r-1] — множитель

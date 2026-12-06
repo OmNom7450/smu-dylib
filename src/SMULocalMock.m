@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r19 (1000 фрагментов = 1 карта) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r20 (чистка Piece_ из Costumes) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();

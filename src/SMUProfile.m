@@ -48,6 +48,12 @@
         SMULog(@"profile: created from start.json inventory");
     }
     _inventory = [NSMutableDictionary dictionaryWithDictionary:inv];
+    { // чистка мусора r17: осколки "Piece_*" ошибочно попали в Costumes (такого костюма в игре нет)
+        NSDictionary *cs = [_inventory[@"Costumes"] isKindOfClass:[NSDictionary class]] ? _inventory[@"Costumes"] : nil;
+        NSMutableDictionary *cm = nil;
+        for (NSString *kk in cs) if ([kk hasPrefix:@"Piece_"]) { if (!cm) cm = [cs mutableCopy]; [cm removeObjectForKey:kk]; }
+        if (cm) { _inventory[@"Costumes"] = cm; SMULog(@"profile: удалены ошибочные Piece_* из Costumes"); }
+    }
     NSDictionary *pur = [saved[@"purchases"] isKindOfClass:[NSDictionary class]] ? saved[@"purchases"] : @{};
     _purchases = [NSMutableDictionary dictionaryWithDictionary:pur];
     NSArray *dl = [saved[@"mail_delivered"] isKindOfClass:[NSArray class]] ? saved[@"mail_delivered"] : @[];
