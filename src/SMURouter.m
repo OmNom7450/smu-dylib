@@ -1032,6 +1032,7 @@ static void SMUFixTimerPortals(void) {
                 SMULogFlush();
             }
         }
+        SMUPortalPoke(M, getName);   // портал-ваучер: один раз находим запись Mystery и определения Uncommon/Rare/Epic
         int seen = 0, vipSeen = 0;
         for (int vi = 0; vi < 2; vi++) {
             uintptr_t b = 0, e = 0;
