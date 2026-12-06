@@ -79,65 +79,9 @@
     @synchronized (self) { return [_inventory copy]; }
 }
 
-- (NSDictionary *)applyTestPortalsToInventory:(NSDictionary *)baseInventory {
-    NSMutableDictionary *inv = [NSMutableDictionary dictionaryWithDictionary:baseInventory ?: @{}];
-
-    NSArray<NSString *> *allKnownPortals = @[
-        @"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic", @"Portal_Vip_Silver",
-        @"Portal_Premium_01",
-        @"Portal_Unlimited_08", @"Portal_Unlimited_09", @"Portal_Unlimited_10",
-        @"Portal_Unlimited_11", @"Portal_Unlimited_12", @"Portal_Unlimited_13",
-        @"Portal_Titan", @"Portal_Titan1", @"Portal_Titan2", @"Portal_Titan3",
-        @"Portal_Titan4", @"Portal_Titan5", @"Portal_Titan6",
-        @"Portal_Titan_ALL", @"Portal_Legendary"
-    ];
-
-    for (NSString *portalId in allKnownPortals) {
-        if (!inv[portalId]) {
-            inv[portalId] = @0;
-        }
-    }
-
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    BOOL testOff = [[ud objectForKey:@"smu_portal_test_off"] boolValue];
-
-    NSDictionary<NSString *, NSNumber *> *testPortals = testOff ? @{} : @{
-        @"Portal_Uncommon": @1,
-        @"Portal_Rare": @1,
-        @"Portal_Epic": @1,
-        @"Portal_Vip_Silver": @1,
-        @"Portal_Titan": @1,
-        @"Portal_Titan6": @1,
-        @"Portal_Unlimited_08": @1,
-        @"Portal_Titan_ALL": @1
-    };
-
-    for (NSString *portalId in testPortals) {
-        inv[portalId] = testPortals[portalId];
-    }
-
-    NSDictionary *vouchers = [ud dictionaryForKey:@"smu_portal_vouchers"];
-    for (NSString *portalId in vouchers) {
-        NSInteger count = [vouchers[portalId] integerValue];
-        if (count > 0) {
-            inv[portalId] = @(count);
-        }
-    }
-
-    static BOOL testLogged;
-    if (!testLogged) {
-        testLogged = YES;
-        SMULog(@"   -> ТЕСТ inventory: Uncommon=%@ Rare=%@ Epic=%@ Vip_Silver=%@ Titan=%@ Titan6=%@ Unlimited_08=%@ Titan_ALL=%@",
-               inv[@"Portal_Uncommon"], inv[@"Portal_Rare"], inv[@"Portal_Epic"], inv[@"Portal_Vip_Silver"],
-               inv[@"Portal_Titan"], inv[@"Portal_Titan6"], inv[@"Portal_Unlimited_08"], inv[@"Portal_Titan_ALL"]);
-    }
-
-    return [inv copy];
-}
-
-// inventory для ответов игре: баланс (coins, cash, keys, lootbox_*) + тестовые порталы в копии стартового документа.
+// inventory для ответов игре: баланс (coins, cash, keys, lootbox_*) + порталы-награды "Portal_Uncommon": 1, "Portal_Rare", "Portal_Epic", "Portal_Vip_Silver" (ваучеры).
 - (NSDictionary *)inventoryWithPortals {
-    return [_inventory copy];
+    return [_inventory copy];   // порталы в inventory не пишем: игра их не принимает, а лишние ключи ломали ответы
 }
 
 - (NSDictionary *)startDocumentConsumingMail:(BOOL)consume {
@@ -159,10 +103,6 @@
             id ops = [[NSUserDefaults standardUserDefaults] objectForKey:@"smu_ops_state"];
             if ([ops isKindOfClass:[NSDictionary class]] && [ops[@"Id"] integerValue] > 0) m[@"_spideyOps"] = ops;
         }
-
-        // ТЕСТ (как в Android-моде): порталы только в inventory стартового документа, без записи в _inventory/балансы/покупки.
-        m[@"inventory"] = [self applyTestPortalsToInventory:m[@"inventory"]];
-
         NSMutableArray *mail = [NSMutableArray array];
         BOOL changed = NO;
         NSArray *all = [_start[@"_mail"] isKindOfClass:[NSArray class]] ? _start[@"_mail"] : @[];

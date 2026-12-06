@@ -917,54 +917,64 @@ static void SMUFixServerClock(void) {
     });
 }
 
-// ТЫК: определения порталов Uncommon/Rare/Epic/Titan игра создаёт при загрузке GameData, но в вектор менеджера (52 записи) они не попадают.
-// Ищем их в куче по vtable (берём у любого существующего определения), затем подменяем определение в записях Portal_Timer_xx
-// (запись H: [+0]=указатель на определение I, [+8]=его блок счётчиков = I-0x18, [+0x10]=счётчик «Забрать: N») и ставим счётчик 1.
-// Отключается: NSUserDefaults smu_portal_poke_off. Однократно за запуск.
-// Подставленные в магазин порталы: имя → {H, origI, n}. Нажатие «Забрать» уменьшает счётчик записи (H+0x10); на нуле возвращаем исходное определение (карточка исчезает).
-static NSMutableDictionary *gPokeSlots;
-static void SMUPokeConsume(NSString *pn) {
-    NSMutableDictionary *sl = gPokeSlots[pn]; if (!sl) return;
-    uintptr_t H = (uintptr_t)[sl[@"H"] unsignedLongLongValue]; int n = [sl[@"n"] intValue] - 1; if (n < 0) n = 0;
-    sl[@"n"] = @(n);
-    int32_t before = -1; SMURead(H + 0x10, &before, 4);
-    *(int32_t *)(H + 0x10) = n;
-    if (n == 0) {
-        uintptr_t oi = (uintptr_t)[sl[@"origI"] unsignedLongLongValue];
-        *(uint64_t *)(H) = oi; *(uint64_t *)(H + 8) = oi - 0x18;   // вернули исходный портал (Mystery) на место
+// Портал-ваучер в магазине: игра строит вкладку «Специальный» только из 52 записей (вектор менеджера M+0xc8), а определения Uncommon/Rare/Epic
+// создаёт при загрузке GameData, но в список не кладёт. Поэтому показываем ваучер ПОДМЕНОЙ определения в видимой записи Portal_Mystery
+// (запись H: [+0]=указатель на определение I, [+8]=его блок счётчиков = I-0x18, [+0x10]=счётчик «Забрать: N»).
+// Подтверждено на устройстве: Mystery → Titan_ALL показывается как обычная карточка с красной кнопкой «Забрать: N».
+static NSMutableDictionary *gPokeFound;          // имя → адрес определения (найдено в куче)
+static uintptr_t gPokeMysH, gPokeMysI;           // запись и исходное определение Mystery
+static BOOL gPokeReady;
+static NSString *gPokeShown;                     // что сейчас показано на месте Mystery (nil — исходный Mystery)
+
+// Привести запись Mystery в соответствие с ваучерами: показать первый портал с ваучером > 0, иначе вернуть Mystery.
+static void SMUPokeApply(void) {
+    if (!gPokeReady || !gPokeMysH) return;
+    NSString *show = nil; NSInteger n = 0;
+    for (NSString *nm in @[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"]) {
+        NSInteger c = SMUPortalVoucherCount(nm);
+        if (c > 0 && gPokeFound[nm]) { show = nm; n = c; break; }
     }
-    SMULog(@"   -> ТЫК: %@ осталось %d (в памяти было %d)%@", pn, n, before, n == 0 ? @", карточка убрана" : @""); SMULogFlush();
+    uintptr_t H = gPokeMysH;
+    if (show) {
+        uintptr_t I2 = (uintptr_t)[gPokeFound[show] unsignedLongLongValue];
+        uint64_t strong = 0; SMURead(I2 - 0x18 + 8, &strong, 8); *(uint64_t *)(I2 - 0x18 + 8) = strong + 1;
+        *(uint64_t *)(H) = I2; *(uint64_t *)(H + 8) = I2 - 0x18; *(int32_t *)(H + 0x10) = (int32_t)n;
+        SMULog(@"   -> портал-ваучер: на месте Mystery показан %@, «Забрать: %ld»", show, (long)n);
+    } else if (gPokeShown) {
+        *(uint64_t *)(H) = gPokeMysI; *(uint64_t *)(H + 8) = gPokeMysI - 0x18; *(int32_t *)(H + 0x10) = 0;
+        SMULog(@"   -> портал-ваучер: ваучеров нет, на месте снова Mystery");
+    }
+    gPokeShown = show; SMULogFlush();
 }
+static void SMUPokeConsume(NSString *pn) {   // после открытия ваучер уже списан — обновляем карточку
+    if (gPokeShown && [pn isEqualToString:gPokeShown]) SMUPokeApply();
+    else if (SMUPortalVoucherCount(pn) >= 0) SMUPokeApply();
+}
+
+// Однократно после загрузки: находим запись Mystery и определения Uncommon/Rare/Epic в куче (по vtable любого портала), подготавливаем их.
 static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     static BOOL done = NO; if (done) return;
-    if ([[NSUserDefaults standardUserDefaults] objectForKey:@"smu_portal_poke_off"]) { done = YES; return; }
     uintptr_t b = 0, e = 0;
     if (!SMURead(M + 0xc8, &b, 8) || !SMURead(M + 0xd0, &e, 8) || !SMUPtrOK(b) || e < b || e - b > 16 * 4096) return;
-    uint64_t vtI = 0; uintptr_t mysH = 0, mysI = 0, t0H = 0; NSMutableDictionary *donors = [NSMutableDictionary dictionary];
-    NSMutableSet *have = [NSMutableSet set];
+    uint64_t vtI = 0; uintptr_t mysH = 0, mysI = 0;
     for (uintptr_t el = b; el < e; el += 16) {
         uintptr_t H = 0, I = 0;
         if (!SMURead(el, &H, 8) || !SMUPtrOK(H) || !SMURead(H, &I, 8) || !SMUPtrOK(I)) continue;
         uint64_t v = 0; if (!SMURead(I, &v, 8) || v < 0x100000000ULL) continue;
         void *nm = getName((void *)I); if (!SMUPtrOK((uintptr_t)nm)) continue;
         NSString *name = SMUReadStdString((uintptr_t)nm); if (!name) continue;
-        [have addObject:name];
         if (!vtI) vtI = v;
         if ([name isEqualToString:@"Portal_Mystery"]) { mysH = H; mysI = I; }
-        if ([name isEqualToString:@"Portal_Timer_00"]) t0H = H;
-        if ([name hasPrefix:@"Portal_Timer_"] && ![name isEqualToString:@"Portal_Timer_00"]) donors[name] = @(H);
     }
-    if (!vtI || !donors.count) return;
+    if (!vtI || !mysH) return;
     done = YES;
-    NSArray *want = @[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic", @"Portal_Titan", @"Portal_Titan6", @"Portal_Unlimited_08", @"Portal_Unlimited_09", @"Portal_Titan_ALL"];
+    NSArray *want = @[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"];
     NSMutableDictionary *found = [NSMutableDictionary dictionary];
-    SMULog(@"   -> ТЫК: ищу определения порталов в куче (vtable 0x%llx), доноров Timer: %lu", (unsigned long long)vtI, (unsigned long)donors.count); SMULogFlush();
-    vm_address_t addr = 0; int regions = 0;
+    vm_address_t addr = 0;
     while (found.count < want.count) {
         vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
         if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
         if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
-            regions++;
             size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk);
             for (size_t off = 0; off < size && found.count < want.count; off += chunk) {
                 size_t n = MIN(chunk, (size_t)size - off); vm_size_t got = 0;
@@ -972,7 +982,7 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
                 for (size_t i = 0; i + 8 <= got; i += 8) {
                     if (*(uint64_t *)(buf + i) != vtI) continue;
                     uintptr_t cand = (uintptr_t)addr + off + i;
-                    uint64_t refs = 0; if (!SMURead(cand - 0x18 + 8, &refs, 8) || refs > 100000) continue;   // блок счётчиков перед объектом
+                    uint64_t refs = 0; if (!SMURead(cand - 0x18 + 8, &refs, 8) || refs > 100000) continue;
                     uint64_t cvt = 0; if (!SMURead(cand - 0x18, &cvt, 8) || cvt < 0x100000000ULL) continue;
                     void *nm = getName((void *)cand); if (!SMUPtrOK((uintptr_t)nm)) continue;
                     NSString *name = SMUReadStdString((uintptr_t)nm);
@@ -983,83 +993,18 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
         }
         addr += size;
     }
-    SMULog(@"   -> ТЫК: просмотрено областей %d, найдено определений: %@", regions, found); SMULogFlush();
-    NSArray *dn = [[donors allKeys] sortedArrayUsingSelector:@selector(compare:)];
-    NSUInteger di = 0;
-    for (NSString *w in want) {
-        if (!found[w] || [have containsObject:w] || di >= dn.count) continue;
-        uintptr_t I2 = (uintptr_t)[found[w] unsignedLongLongValue], H = (uintptr_t)[donors[dn[di++]] unsignedLongLongValue];
-        uint64_t strong = 0; SMURead(I2 - 0x18 + 8, &strong, 8);
-        *(uint64_t *)(I2 - 0x18 + 8) = strong + 1;        // лишняя ссылка: запись теперь тоже владеет определением
-        {   // у видимых порталов (Mystery/Timer/Standard) по +0x20 копия имени (std::string, 24 байта) и [+0x140]=1; у «загрузочных» определений этого нет
-            uint64_t z[3] = {0, 0, 0}; SMURead(I2 + 0x20, z, 24);
-            if (!z[0] && !z[1] && !z[2]) { uint64_t nmcopy[3]; if (SMURead(I2 + 8, nmcopy, 24) && (((uint8_t *)nmcopy)[23] & 0x80) == 0) memcpy((void *)(I2 + 0x20), nmcopy, 24); }
-            uint64_t f140 = 0; if (SMURead(I2 + 0x140, &f140, 8) && f140 == 0) *(uint64_t *)(I2 + 0x140) = 1;
-        }
-        *(uint64_t *)(H) = I2; *(uint64_t *)(H + 8) = I2 - 0x18; *(int32_t *)(H + 0x10) = 1;
-        SMULog(@"   -> ТЫК: запись %@ (H=0x%lx) теперь показывает %@ (I=0x%lx), счётчик=1", dn[di - 1], (unsigned long)H, w, (unsigned long)I2); SMULogFlush();
+    // определения «загрузочных» порталов неполные: у видимых по +0x20 копия имени (std::string) и [+0x140]=1 — дописываем
+    for (NSString *w in found) {
+        uintptr_t I2 = (uintptr_t)[found[w] unsignedLongLongValue];
+        uint64_t z[3] = {0, 0, 0}; SMURead(I2 + 0x20, z, 24);
+        if (!z[0] && !z[1] && !z[2]) { uint64_t c[3]; if (SMURead(I2 + 8, c, 24) && (((uint8_t *)c)[23] & 0x80) == 0) memcpy((void *)(I2 + 0x20), c, 24); }
+        uint64_t f140 = 0; if (SMURead(I2 + 0x140, &f140, 8) && f140 == 0) *(uint64_t *)(I2 + 0x140) = 1;
     }
-    // ОПЫТЫ (тык 2): (1) у подменённых Timer-записей копируем указатель таймера [H+0x28] из видимой Timer_00;
-    // (2) у ВИДИМОЙ записи Mystery подменяем определение на Titan_ALL — если во вкладке вместо Mystery появится GARDEN OF THE TITANS,
-    //     механизм подмены работает и дело только в видимости доноров; если останется Mystery — UI берёт данные не из H[0].
-    NSMutableArray *watch = [NSMutableArray array];   // {имя-метка, H}
-    uint64_t t0timer = 0; if (t0H) SMURead(t0H + 0x28, &t0timer, 8);
-    for (NSUInteger k = 0; k < MIN(di, dn.count); k++) {
-        uintptr_t H = (uintptr_t)[donors[dn[k]] unsignedLongLongValue];
-        if (t0timer) { *(uint64_t *)(H + 0x28) = t0timer; }
-        [watch addObject:@[dn[k], @(H)]];
-    }
-    if (mysH && found[@"Portal_Titan_ALL"]) {
-        uintptr_t I3 = (uintptr_t)[found[@"Portal_Titan_ALL"] unsignedLongLongValue];
-        uint64_t strong = 0; SMURead(I3 - 0x18 + 8, &strong, 8); *(uint64_t *)(I3 - 0x18 + 8) = strong + 1;
-        int nTitan = 3; { id cv = SMUConfig()[@"portal_titan_all_count"]; if ([cv isKindOfClass:[NSNumber class]]) nTitan = [cv intValue]; }
-        if (!gPokeSlots) gPokeSlots = [NSMutableDictionary dictionary];
-        gPokeSlots[@"Portal_Titan_ALL"] = [@{@"H": @(mysH), @"origI": @(mysI), @"n": @(nTitan)} mutableCopy];
-        *(uint64_t *)(mysH) = I3; *(uint64_t *)(mysH + 8) = I3 - 0x18; *(int32_t *)(mysH + 0x10) = nTitan;
-        [watch addObject:@[@"Portal_Mystery→Titan_ALL", @(mysH)]];
-        SMULog(@"   -> ТЫК2: Mystery (H=0x%lx) подменён на Titan_ALL (I=0x%lx); у доноров [+0x28]=0x%llx (таймер Timer_00)", (unsigned long)mysH, (unsigned long)I3, (unsigned long long)t0timer); SMULogFlush();
-    }
-    // Контроль: держатся ли подмены (игра могла пересобрать списки при открытии магазина).
-    for (NSNumber *delay in @[@5, @15, @40, @90]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([delay doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            NSMutableString *out = [NSMutableString string];
-            for (NSArray *w in watch) {
-                uintptr_t H = (uintptr_t)[w[1] unsignedLongLongValue]; uintptr_t cur = 0; int32_t c = -1; uint64_t tm = 0;
-                SMURead(H, &cur, 8); SMURead(H + 0x10, &c, 4); SMURead(H + 0x28, &tm, 8);
-                NSString *nm = @"?"; if (SMUPtrOK(cur)) { void *np = getName((void *)cur); if (SMUPtrOK((uintptr_t)np)) nm = SMUReadStdString((uintptr_t)np) ?: @"?"; }
-                [out appendFormat:@"%@=%@(cnt=%d,tm=%llx) ", w[0], nm, c, (unsigned long long)tm];
-            }
-            SMULog(@"   -> КОНТРОЛЬ +%@с: %@", delay, out); SMULogFlush();
-        });
-    }
-    // РАЗВЕДКА (только чтение): кто ещё держит ссылки на запись H и определение I у Portal_Mystery — так найдём списки вкладок экрана магазина.
-    if (mysH && mysI) {
-        SMULog(@"   -> РАЗВЕДКА: Mystery H=0x%lx I=0x%lx, ищу ссылки в куче", (unsigned long)mysH, (unsigned long)mysI); SMULogFlush();
-        vm_address_t ad = 0; int hits = 0;
-        while (hits < 40) {
-            vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
-            if (vm_region_64(mach_task_self(), &ad, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
-            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
-                size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk);
-                for (size_t off = 0; off < size && hits < 40; off += chunk) {
-                    size_t n = MIN(chunk, (size_t)size - off); vm_size_t got = 0;
-                    if (vm_read_overwrite(mach_task_self(), ad + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
-                    for (size_t i = 0; i + 8 <= got && hits < 40; i += 8) {
-                        uint64_t w = *(uint64_t *)(buf + i);
-                        if (w != mysH && w != mysI) continue;
-                        uintptr_t at = (uintptr_t)ad + off + i;
-                        NSMutableString *d = [NSMutableString string];
-                        for (int k = -6; k <= 6; k++) { uint64_t x = 0; if (SMURead(at + k * 8, &x, 8)) [d appendFormat:@"%s%llx ", k == 0 ? "[" : "", (unsigned long long)x]; }
-                        SMULog(@"   -> РАЗВЕДКА: %@ найден по 0x%lx: %@", w == mysH ? @"H" : @"I", (unsigned long)at, d); hits++;
-                    }
-                }
-                free(buf);
-            }
-            ad += size;
-        }
-        SMULog(@"   -> РАЗВЕДКА: ссылок найдено %d", hits); SMULogFlush();
-    }
+    gPokeFound = found; gPokeMysH = mysH; gPokeMysI = mysI; gPokeReady = YES;
+    SMULog(@"   -> портал-ваучер: готово (Mystery H=0x%lx, найдено определений: %@)", (unsigned long)mysH, [found allKeys]); SMULogFlush();
+    SMUPokeApply();
 }
+
 static void SMUFixTimerPortals(void) {
     static CFAbsoluteTime last = 0, t0 = 0;
     CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent();
@@ -1087,16 +1032,6 @@ static void SMUFixTimerPortals(void) {
                 SMULogFlush();
             }
         }
-        {   // ДИАГНОСТИКА: слова менеджера M+0x90..0x100 (векторы начало/конец) — ищем вектор «имеющихся» порталов со счётчиками.
-            static BOOL mdone; if (!mdone) {
-                NSMutableString *d = [NSMutableString string];
-                for (int o = 0x90; o < 0x100; o += 8) { uint64_t w = 0; if (SMURead(M + o, &w, 8)) [d appendFormat:@"%x:%llx ", o, w]; }
-                uint64_t b0 = 0, e0 = 0; SMURead(M + 0xb0, &b0, 8); SMURead(M + 0xb8, &e0, 8);
-                SMULog(@"   -> МЕНЕДЖЕР M=0x%lx: %@ | вектор0 элементов=%lld", (unsigned long)M, d, (e0 >= b0 && b0) ? (long long)((e0 - b0) / 16) : -1LL);
-                if (b0 && e0 > b0) { mdone = YES; } SMULogFlush();
-            }
-        }
-        SMUPortalPoke(M, getName);
         int seen = 0, vipSeen = 0;
         for (int vi = 0; vi < 2; vi++) {
             uintptr_t b = 0, e = 0;
@@ -1431,6 +1366,12 @@ static void SMUGrantPortalReward(NSString *pname, int32_t n) {
     // Режим «уникальность»: костюмы, которые бонус уже выдавал (smu_portal_given), пропускаем, пока в группе есть невыданные; когда выданы все — выбор по весам.
     static id gd = nil;
     if (!gd) { NSData *d = SMULoadResource(@"GameData.json"); gd = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : @0; }
+    if ([pname isEqualToString:@"Portal_Uncommon"]) {   // вместо костюма — сам портал: карточка «Забрать: N» во вкладке «Специальный»
+        SMUPortalVoucherAdd(pname, MAX((int32_t)n, (int32_t)1));
+        SMULog(@"   -> ежедневный бонус: выдан портал %@ x%d (карточка в «Специальный»)", pname, (int)MAX((int32_t)n, (int32_t)1));
+        SMUPokeApply();
+        return;
+    }
     NSDictionary *def = [gd isKindOfClass:[NSDictionary class]] ? SMUFindPortalDef(gd[@"Portals"] ?: gd, pname) : nil;
     if (!def) { id ex = [NSJSONSerialization JSONObjectWithData:[kSMUExtraSpecialJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]; def = SMUFindPortalDef(ex, pname); }
     NSArray *groups = [def[@"RewardObject"] isKindOfClass:[NSArray class]] ? def[@"RewardObject"] : nil;
