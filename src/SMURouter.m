@@ -633,6 +633,8 @@ static NSString *SMUChargePortal(NSString *portal) {
     static NSDictionary *tbl = nil;
     if (!tbl) tbl = @{@"Portal_Premium_00": @[@YES, @25], @"Portal_Standard_00": @[@NO, @3000],
                       @"Portal_Premium_01": @[@YES, @25], @"Portal_Standard_01": @[@NO, @3000],
+                      @"Portal_Standard_02": @[@NO, @3000], @"Portal_Standard_03": @[@NO, @3000],
+                      @"Portal_Premium_02": @[@YES, @25], @"Portal_Premium_03": @[@NO, @25],
                       @"Portal_Vip_Platinum": @[@YES, @130], @"Portal_Vip_Gold": @[@YES, @100], @"Portal_Vip_Silver": @[@YES, @75]};
     NSArray *pr = tbl[portal];
     if (!pr) return nil;
