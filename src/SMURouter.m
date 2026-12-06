@@ -1765,12 +1765,27 @@ static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
         void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
         uintptr_t mgr = (uintptr_t)getMgr(), b = 0, e = 0;
         if (!mgr || !SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b) { SMULog(@"   -> R5: память не прочиталась (%@)", name); return; }
+        uintptr_t target = 0; NSMutableDictionary *objs = [NSMutableDictionary dictionary];
         for (uintptr_t it = b; it < e; it += 16) { uintptr_t o = 0, df = 0;
             if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
-            if (![SMUReadStdString(df + 8) isEqualToString:name]) continue;
-            *(int32_t *)(o + 0x14) = 0; *(int32_t *)(o + 0x18) = rank; *(float *)(o + 0x28) = mult;
-            SMULog(@"   -> R5: %@ в памяти: карты 0, ранг %d, x%.1f", name, rank, mult); SMULogFlush(); return; }
-        SMULog(@"   -> R5: %@ в памяти игры не найден", name);
+            NSString *n = SMUReadStdString(df + 8);
+            if ([n hasSuffix:@"_R5"]) objs[n] = @(o);
+            if ([n isEqualToString:name]) target = o; }
+        if (!target) { SMULog(@"   -> R5: %@ в памяти игры не найден", name); return; }
+        *(int32_t *)(target + 0x14) = 0; *(int32_t *)(target + 0x18) = rank; *(float *)(target + 0x28) = mult;
+        SMULog(@"   -> R5: %@ в памяти: карты 0, ранг %d, x%.1f", name, rank, mult);
+        // Поле «фрагменты»: ищем смещение, где у героя с известным остатком (из профиля) лежит ровно это число, и пишем туда счётчик цели.
+        NSInteger want = SMUR5Pieces(name); int off = -1;
+        for (NSString *hn in objs) { if ([hn isEqualToString:name]) continue; NSInteger pc = SMUR5Pieces(hn); if (pc <= 0) continue;
+            uintptr_t o = (uintptr_t)[objs[hn] unsignedLongLongValue];
+            for (int d = 0x08; d < 0x90 && off < 0; d += 4) { int32_t v = 0; if (SMURead(o + d, &v, 4) && v == (int32_t)pc && d != 0x14 && d != 0x18) off = d; }
+            if (off >= 0) { SMULog(@"   -> R5: поле фрагментов найдено: +0x%x (у %@ = %ld)", off, hn, (long)pc); break; } }
+        { NSMutableString *dump = [NSMutableString string];
+          for (int d = 0x08; d < 0x60; d += 4) { int32_t v = 0; SMURead(target + d, &v, 4); [dump appendFormat:@" +%x=%d", d, v]; }
+          SMULog(@"   -> R5: объект %@:%@", name, dump); }
+        if (off >= 0) { *(int32_t *)(target + off) = (int32_t)want; SMULog(@"   -> R5: фрагменты %@ = %ld записаны в память (+0x%x)", name, (long)want, off); }
+        else SMULog(@"   -> R5: поле фрагментов не найдено (нет героя с известным остатком в памяти)");
+        SMULogFlush();
     });
 }
 static id gdvForPieces(void) {

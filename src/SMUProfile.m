@@ -54,6 +54,21 @@
         for (NSString *kk in cs) if ([kk hasPrefix:@"Piece_"]) { if (!cm) cm = [cs mutableCopy]; [cm removeObjectForKey:kk]; }
         if (cm) { _inventory[@"Costumes"] = cm; SMULog(@"profile: удалены ошибочные Piece_* из Costumes"); }
     }
+    { // миграция r22: ключи "Piece_X" в inventory -> 6-я секция строки "Costume_X" (как в настоящем сохранении)
+        NSMutableDictionary *cm = [_inventory[@"Costumes"] isKindOfClass:[NSDictionary class]] ? [_inventory[@"Costumes"] mutableCopy] : [NSMutableDictionary dictionary];
+        for (NSString *kk in [_inventory allKeys]) {
+            if (![kk hasPrefix:@"Piece_"]) continue;
+            NSString *hero = [@"Costume_" stringByAppendingString:[kk substringFromIndex:6]];
+            NSMutableArray *pp = [[(cm[hero] ?: @"") componentsSeparatedByString:@":"] mutableCopy];
+            if (pp.count >= 6 && [pp[5] integerValue] == 0) {
+                NSArray *tl = [pp[5] componentsSeparatedByString:@","];
+                pp[5] = [NSString stringWithFormat:@"%ld,%@,%@", (long)[_inventory[kk] integerValue], tl.count > 1 ? tl[1] : @"1234567", tl.count > 2 ? tl[2] : @"20"];
+                cm[hero] = [pp componentsJoinedByString:@":"];
+            }
+            [_inventory removeObjectForKey:kk];
+        }
+        _inventory[@"Costumes"] = cm;
+    }
     NSDictionary *pur = [saved[@"purchases"] isKindOfClass:[NSDictionary class]] ? saved[@"purchases"] : @{};
     _purchases = [NSMutableDictionary dictionaryWithDictionary:pur];
     NSArray *dl = [saved[@"mail_delivered"] isKindOfClass:[NSArray class]] ? saved[@"mail_delivered"] : @[];
