@@ -1746,6 +1746,21 @@ static void SMUR5Register(NSString *sid, BOOL unlock) {
     SMUStoreCostumeLine(sid, nl);
     SMULog(@"   -> R5: %@ = %@", sid, nl);
 }
+// Подгоняем объект героя в памяти игры под запись профиля (загрузчик создаёт его с рангом 1): ранг/множитель/карты выставляем после регистрации.
+static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+        void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+        uintptr_t mgr = (uintptr_t)getMgr(), b = 0, e = 0;
+        if (!mgr || !SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b) { SMULog(@"   -> R5: память не прочиталась (%@)", name); return; }
+        for (uintptr_t it = b; it < e; it += 16) { uintptr_t o = 0, df = 0;
+            if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
+            if (![SMUReadStdString(df + 8) isEqualToString:name]) continue;
+            *(int32_t *)(o + 0x14) = 0; *(int32_t *)(o + 0x18) = rank; *(float *)(o + 0x28) = mult;
+            SMULog(@"   -> R5: %@ в памяти: карты 0, ранг %d, x%.1f", name, rank, mult); SMULogFlush(); return; }
+        SMULog(@"   -> R5: %@ в памяти игры не найден", name);
+    });
+}
 static id gdvForPieces(void) {
     static id g = nil; if (!g) { NSData *dd = SMULoadResource(@"GameData.json"); g = dd ? [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil] : @0; }
     return g;
@@ -2312,9 +2327,17 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 NSInteger need = 1000, cardsOut = hero ? tot / need : 0;
                 if (cardsOut > 0) {
                     tot -= cardsOut * need;
+                    { NSString *ge = SMUGrantCostumeInGame(hero, 0); // регистрация в памяти игры (как у R4; через 3 сек)
+                      if (ge) SMULog(@"   -> R5: регистрация в памяти не удалась: %@", ge); }
                     SMUR5Register(hero, YES);
+                    { NSString *ge = SMUGrantCostumeInGame(hero, 0); if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge); }
+                    SMUR5MemSet(hero, 1, (float)[SMURanksTable(SMURarityIndex(hero))[@"RankPower"][0] doubleValue]); // 6-секционная запись в профиле поверх 5-секционной
                     SMULog(@"   -> портал: фрагменты %@ -> герой %@ разблокирован (списано %ld)", item, hero, (long)(cardsOut * need));
-                } else if (hero) SMUR5Register(hero, NO);
+                } else if (hero) {
+                    SMUR5Register(hero, NO);
+                    NSString *ge = SMUGrantCostumeInGame(hero, 0); if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge);
+                    SMUR5MemSet(hero, 0, 0.0f);
+                }
                 [[SMUProfile shared] setPieceCount:tot forId:item];
                 SMULoadBackupIfNeeded();
                 if ([gSMUBackup[@"Inventory"] isKindOfClass:[NSMutableDictionary class]]) { gSMUBackup[@"Inventory"][item] = @(tot); SMUSaveBackup(); }
