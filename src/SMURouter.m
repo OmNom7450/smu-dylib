@@ -929,93 +929,102 @@ static uintptr_t gPokeMysH, gPokeMysI, gPokeVipH;   // gPokeVipH — штатн�
 static BOOL gPokeReady;
 // ВИТРИНА (эксперимент): порталы со скриншотов Android-мода показываем при старте. Видимых записей типа «Специальный» у игры всего две,
 // поэтому занимаем неиспользуемые записи Portal_Standard_11..15: их определение подменяется на специальное — вкладка определяет по определению.
-static NSArray *SMUShowcase(void) {
-    return @[
-        @[@"Portal_Titan", @3],
-        @[@"Portal_Titan6", @3],
-        @[@"Portal_Unlimited_09", @3],
-        @[@"Portal_Titan_ALL", @3],
-        @[@"Portal_Unlimited_08", @3]
-    ];
-}
-// Неиспользуемые/запасные записи H из вектора M+0xc8 (кроме Portal_Mystery), куда будем подставлять порталы списком.
-// Заполняются автоматически в SMUPortalPoke(), если не заданы жёстко.
-static NSMutableArray<NSNumber *> *gExtraSlotHs;
-static NSMutableDictionary<NSString *, NSNumber *> *gOrigIByH;
-static NSMutableDictionary<NSNumber *, NSString *> *gHShownName;
+static NSArray *SMUShowcase(void) { return @[@[@"Portal_Titan", @3], @[@"Portal_Titan6", @3], @[@"Portal_Unlimited_09", @3], @[@"Portal_Titan_ALL", @3], @[@"Portal_Unlimited_08", @3]]; }
+static NSArray *SMUShowcaseSlots(void) { return @[]; }   // отдельные слоты не работают (вкладка берёт только записи своего списка) — витрина идёт очередью на месте Mystery
 static NSMutableDictionary *gHNames;   // H записи → имя портала (все 52)
-static NSMutableDictionary *gSlotH, *gSlotOrig, *gSlotShown;
+static NSMutableDictionary *gSlotH, *gSlotOrig, *gSlotShown;   // слот → H / исходное I / что показано
+static NSString *gPokeShown;                     // оставлено для совместимости
+static NSMutableDictionary *gPokeOrigSlotI;      // запасной H -> исходный I (чтобы безопасно вернуть при обнулении ваучеров)
 
-static void SMURestoreHSlot(uintptr_t H) {
-    NSNumber *origNum = gOrigIByH[@(H)];
-    if (!origNum) return;
-    uintptr_t origI = (uintptr_t)origNum.unsignedLongLongValue;
-    *(uint64_t *)(H) = origI;
-    *(uint64_t *)(H + 8) = origI - 0x18;
-    *(int32_t *)(H + 0x10) = 0;
-    [gHShownName removeObjectForKey:@(H)];
-}
-
+// Привести запись Mystery в соответствие с ваучерами: показать первый портал с ваучером > 0, иначе вернуть Mystery.
 static void SMUPokeApply(void) {
     if (!gPokeReady || !gPokeMysH) return;
-
-    // 1. Гарантируем, что сам MYSTERY BOX не затёрт чужим определением.
+    if (gPokeVipH) {   // Vip_Silver — настоящая запись: ваучер = её счётчик «Забрать: N» (0 — обычная карточка с ценой)
+        int32_t nv = (int32_t)SMUPortalVoucherCount(@"Portal_Vip_Silver"), cur = -1; SMURead(gPokeVipH + 0x10, &cur, 4);
+        if (cur != nv) { *(int32_t *)(gPokeVipH + 0x10) = nv; SMULog(@"   -> портал-ваучер: Portal_Vip_Silver счётчик %d -> %d", cur, nv); }
+    }
+    {   // витрина: каждому порталу — свой слот
+        NSArray *sc = SMUShowcase(), *sl = SMUShowcaseSlots();
+        for (NSUInteger k = 0; k < sc.count && k < sl.count; k++) {
+            NSString *pn = sc[k][0], *slot = sl[k]; uintptr_t SH = (uintptr_t)[gSlotH[slot] unsignedLongLongValue];
+            if (!SH || !gPokeFound[pn]) continue;
+            NSInteger c = SMUPortalVoucherCount(pn);
+            if (c > 0) {
+                if (![gSlotShown[slot] isEqualToString:pn]) {
+                    uintptr_t I2 = (uintptr_t)[gPokeFound[pn] unsignedLongLongValue];
+                    uint64_t strong = 0; SMURead(I2 - 0x18 + 8, &strong, 8); *(uint64_t *)(I2 - 0x18 + 8) = strong + 1;
+                    *(uint64_t *)(SH) = I2; *(uint64_t *)(SH + 8) = I2 - 0x18; gSlotShown[slot] = pn;
+                }
+                *(int32_t *)(SH + 0x10) = (int32_t)c;
+                SMULog(@"   -> витрина: %@ показан на месте %@, «Забрать: %ld»", pn, slot, (long)c);
+            } else if (gSlotShown[slot]) {
+                uintptr_t oi = (uintptr_t)[gSlotOrig[slot] unsignedLongLongValue];
+                *(uint64_t *)(SH) = oi; *(uint64_t *)(SH + 8) = oi - 0x18; *(int32_t *)(SH + 0x10) = 0; [gSlotShown removeObjectForKey:slot];
+                SMULog(@"   -> витрина: %@ закончился, слот %@ возвращён", pn, slot);
+            }
+        }
+    }
+    // Держим MYSTERY BOX нетронутым, чтобы он не скрывался
     if (gPokeMysI) {
-        uint64_t curI = 0;
-        if (SMURead(gPokeMysH, &curI, 8) && curI != gPokeMysI) {
+        uint64_t curMysI = 0;
+        if (SMURead(gPokeMysH, &curMysI, 8) && curMysI != gPokeMysI) {
             *(uint64_t *)(gPokeMysH) = gPokeMysI;
             *(uint64_t *)(gPokeMysH + 8) = gPokeMysI - 0x18;
             *(int32_t *)(gPokeMysH + 0x10) = 0;
         }
     }
 
-    if (gPokeVipH) {
-        int32_t nv = (int32_t)SMUPortalVoucherCount(@"Portal_Vip_Silver"), cur = -1;
-        SMURead(gPokeVipH + 0x10, &cur, 4);
-        if (cur != nv) {
-            *(int32_t *)(gPokeVipH + 0x10) = nv;
-            SMULog(@"   -> портал-ваучер: Portal_Vip_Silver счётчик %d -> %d", cur, nv);
-        }
-    }
-
-    // 2. Собираем все порталы, которые нужно показать сверху вниз (без перезаписи gPokeMysH).
-    NSMutableArray<NSDictionary *> *queue = [NSMutableArray array];
-    NSMutableArray *orderedNames = [@[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"] mutableCopy];
+    // Собираем ВСЕ порталы с ваучером > 0 (без break — не «по одному»)
+    NSMutableArray<NSDictionary *> *active = [NSMutableArray array];
+    NSMutableArray *cands = [@[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"] mutableCopy];
     for (NSArray *sc in SMUShowcase()) {
-        if (![orderedNames containsObject:sc[0]]) [orderedNames addObject:sc[0]];
+        if (![cands containsObject:sc[0]]) [cands addObject:sc[0]];
     }
-    for (NSString *nm in orderedNames) {
+    for (NSString *nm in cands) {
         NSInteger c = SMUPortalVoucherCount(nm);
         if (c > 0 && gPokeFound[nm]) {
-            [queue addObject:@{@"name": nm, @"count": @(c)}];
+            [active addObject:@{@"name": nm, @"count": @(c)}];
         }
     }
 
-    // 3. Раскладываем очередь по доступным слотам H сверху вниз (от первого слота к последнему).
-    NSUInteger slotCount = gExtraSlotHs.count;
-    for (NSUInteger idx = 0; idx < slotCount; idx++) {
-        uintptr_t H = (uintptr_t)gExtraSlotHs[idx].unsignedLongLongValue;
-        if (idx < queue.count) {
-            NSString *pn = queue[idx][@"name"];
-            int32_t cnt = (int32_t)[queue[idx][@"count"] integerValue];
-            uintptr_t I2 = (uintptr_t)[gPokeFound[pn] unsignedLongLongValue];
-            if (![gHShownName[@(H)] isEqualToString:pn]) {
-                uint64_t strong = 0;
-                SMURead(I2 - 0x18 + 8, &strong, 8);
-                *(uint64_t *)(I2 - 0x18 + 8) = strong + 1;
-                *(uint64_t *)(H) = I2;
-                *(uint64_t *)(H + 8) = I2 - 0x18;
-                gHShownName[@(H)] = pn;
-            }
-            *(int32_t *)(H + 0x10) = cnt;
-            SMULog(@"   -> список «Специальный» [слот %lu, H=0x%lx]: %@ («Забрать: %d»)",
-                   (unsigned long)idx, (unsigned long)H, pn, cnt);
-        } else if (gHShownName[@(H)]) {
-            SMURestoreHSlot(H);
-            SMULog(@"   -> список «Специальный» [слот %lu, H=0x%lx]: слот возвращён в исходное состояние",
-                   (unsigned long)idx, (unsigned long)H);
+    // Берём доступные слоты H (кроме Mystery и Vip_Silver), отсортированные сверху вниз по адресу
+    NSMutableArray<NSNumber *> *slots = [NSMutableArray array];
+    for (NSNumber *hNum in gHNames) {
+        uintptr_t hv = (uintptr_t)hNum.unsignedLongLongValue;
+        if (hv == gPokeMysH || hv == gPokeVipH) continue;
+        NSString *hn = gHNames[hNum];
+        if ([hn hasPrefix:@"Portal_Standard_"] || [hn hasPrefix:@"Portal_Special_"] || [hn hasPrefix:@"Portal_Unlimited_"]) {
+            [slots addObject:hNum];
         }
     }
+    [slots sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        return [a compare:b]; // если в UI порядок снизу вверх, поменяй на [b compare:a]
+    }];
+
+    for (NSUInteger i = 0; i < slots.count; i++) {
+        uintptr_t H = (uintptr_t)slots[i].unsignedLongLongValue;
+        if (i < active.count) {
+            NSString *nm = active[i][@"name"];
+            int32_t cnt = (int32_t)[active[i][@"count"] integerValue];
+            uintptr_t I2 = (uintptr_t)[gPokeFound[nm] unsignedLongLongValue];
+            uint64_t strong = 0;
+            SMURead(I2 - 0x18 + 8, &strong, 8);
+            *(uint64_t *)(I2 - 0x18 + 8) = strong + 1;
+            *(uint64_t *)(H) = I2;
+            *(uint64_t *)(H + 8) = I2 - 0x18;
+            *(int32_t *)(H + 0x10) = cnt;
+            SMULog(@"   -> портал-ваучер [слот %lu, H=0x%lx]: %@ («Забрать: %d»)", (unsigned long)i, (unsigned long)H, nm, cnt);
+        } else {
+            NSNumber *origNum = gPokeOrigSlotI[slots[i]];
+            if (origNum) {
+                uintptr_t oi = (uintptr_t)origNum.unsignedLongLongValue;
+                *(uint64_t *)(H) = oi;
+                *(uint64_t *)(H + 8) = oi - 0x18;
+            }
+            *(int32_t *)(H + 0x10) = 0;
+        }
+    }
+    gPokeShown = active.count ? active.firstObject[@"name"] : nil;
     SMULogFlush();
 }
 static void SMUPokeConsume(NSString *pn) {   // после открытия ваучер уже списан — обновляем карточку
@@ -1037,22 +1046,13 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
         NSString *name = SMUReadStdString((uintptr_t)nm); if (!name) continue;
         if (!vtI) vtI = v;
         if (!gHNames) gHNames = [NSMutableDictionary dictionary];
+        if (!gPokeOrigSlotI) gPokeOrigSlotI = [NSMutableDictionary dictionary];
         gHNames[@(H)] = name;
-        if (!gExtraSlotHs) gExtraSlotHs = [NSMutableArray array];
-        if (!gOrigIByH) gOrigIByH = [NSMutableDictionary dictionary];
-        if (!gHShownName) gHShownName = [NSMutableDictionary dictionary];
-        gOrigIByH[@(H)] = @(I);
-
-        if ([name isEqualToString:@"Portal_Mystery"]) {
-            mysH = H; mysI = I;
-        } else if ([name isEqualToString:@"Portal_Vip_Silver"]) {
-            vipH = H;
-        } else if ([name hasPrefix:@"Portal_Standard_"] || [name hasPrefix:@"Portal_Special_"]) {
-            // Собираем слоты в порядке обхода вектора сверху вниз, исключая сам Portal_Mystery.
-            if (![gExtraSlotHs containsObject:@(H)] && gExtraSlotHs.count < 12) {
-                [gExtraSlotHs addObject:@(H)];
-            }
-        }
+        if (!gPokeOrigSlotI[@(H)]) gPokeOrigSlotI[@(H)] = @(I);
+        if ([name isEqualToString:@"Portal_Mystery"]) { mysH = H; mysI = I; }
+        if ([name isEqualToString:@"Portal_Vip_Silver"]) vipH = H;
+        if ([SMUShowcaseSlots() containsObject:name]) { if (!gSlotH) { gSlotH = [NSMutableDictionary dictionary]; gSlotOrig = [NSMutableDictionary dictionary]; gSlotShown = [NSMutableDictionary dictionary]; }
+            gSlotH[name] = @(H); gSlotOrig[name] = @(I); }
     }
     if (!vtI || !mysH) return;
     done = YES;
