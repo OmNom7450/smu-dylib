@@ -248,6 +248,7 @@ static NSDictionary *SMURankRuleFor(NSString *sid, NSInteger rank) {
 // +0x18 — ранг (int, сеттер 0x100792050), +0x28 — множитель (float, сеттер 0x100792068). Ветка туториала в том же обработчике
 // сама ставит ранг 2 и множитель 3.0, т.е. игра меняет эти поля именно так. Адреса считаются от слайда основного образа.
 #import <mach/mach.h>
+#import <malloc/malloc.h>
 #import <mach-o/dyld.h>
 static BOOL SMURead(uintptr_t addr, void *buf, size_t len) {
     vm_size_t got = 0;
@@ -930,6 +931,7 @@ static BOOL gPokeReady;
 // поэтому занимаем неиспользуемые записи Portal_Standard_11..15: их определение подменяется на специальное — вкладка определяет по определению.
 static NSArray *SMUShowcase(void) { return @[@[@"Portal_Titan", @3], @[@"Portal_Titan6", @3], @[@"Portal_Unlimited_09", @3], @[@"Portal_Titan_ALL", @3], @[@"Portal_Unlimited_08", @3]]; }
 static NSArray *SMUShowcaseSlots(void) { return @[@"Portal_Standard_11", @"Portal_Standard_12", @"Portal_Standard_13", @"Portal_Standard_14", @"Portal_Standard_15"]; }
+static NSMutableDictionary *gHNames;   // H записи → имя портала (все 52)
 static NSMutableDictionary *gSlotH, *gSlotOrig, *gSlotShown;   // слот → H / исходное I / что показано
 static NSString *gPokeShown;                     // что сейчас показано на месте Mystery (nil — исходный Mystery)
 
@@ -996,6 +998,8 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
         void *nm = getName((void *)I); if (!SMUPtrOK((uintptr_t)nm)) continue;
         NSString *name = SMUReadStdString((uintptr_t)nm); if (!name) continue;
         if (!vtI) vtI = v;
+        if (!gHNames) gHNames = [NSMutableDictionary dictionary];
+        gHNames[@(H)] = name;
         if ([name isEqualToString:@"Portal_Mystery"]) { mysH = H; mysI = I; }
         if ([name isEqualToString:@"Portal_Vip_Silver"]) vipH = H;
         if ([SMUShowcaseSlots() containsObject:name]) { if (!gSlotH) { gSlotH = [NSMutableDictionary dictionary]; gSlotOrig = [NSMutableDictionary dictionary]; gSlotShown = [NSMutableDictionary dictionary]; }
@@ -1039,6 +1043,35 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     gPokeFound = found; gPokeMysH = mysH; gPokeMysI = mysI; gPokeVipH = vipH; gPokeReady = YES;
     // ЭКСПЕРИМЕНТ «витрина»: при каждом старте досыпаем ваучеры до начального количества
     for (NSArray *sc in SMUShowcase()) { NSInteger have = SMUPortalVoucherCount(sc[0]), want0 = [sc[1] integerValue]; if (have < want0) SMUPortalVoucherAdd(sc[0], want0 - have); }
+    // РАЗВЕДКА СПИСКОВ (только чтение): ищем в куче массивы из 16-байтовых элементов, первое слово которых — указатель H известной записи.
+    // По именам видно, из каких порталов состоит каждый список (список вкладки «Специальный» и т.д.). Отключается ключом smu_scan_off.
+    if (![[NSUserDefaults standardUserDefaults] objectForKey:@"smu_scan_off"]) {
+        NSMutableSet *starts = [NSMutableSet set]; int lists = 0; vm_address_t ad = 0;
+        while (lists < 12) {
+            vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
+            if (vm_region_64(mach_task_self(), &ad, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
+                size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk);
+                for (size_t off = 0; off < size && lists < 12; off += chunk) {
+                    size_t n = MIN(chunk, (size_t)size - off); vm_size_t got = 0;
+                    if (vm_read_overwrite(mach_task_self(), ad + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
+                    for (size_t i = 0; i + 8 <= got && lists < 12; i += 8) {
+                        uint64_t w = *(uint64_t *)(buf + i); if (w < 0x100000000ULL || !gHNames[@(w)]) continue;
+                        uintptr_t at = (uintptr_t)ad + off + i, st = at; uint64_t x = 0;
+                        while (st >= 16 && SMURead(st - 16, &x, 8) && gHNames[@(x)]) st -= 16;      // назад до начала массива
+                        if ([starts containsObject:@(st)]) continue; [starts addObject:@(st)];
+                        NSMutableString *nm = [NSMutableString string]; int cntE = 0; uintptr_t q = st;
+                        while (SMURead(q, &x, 8) && gHNames[@(x)] && cntE < 200) { [nm appendFormat:@"%@ ", [gHNames[@(x)] stringByReplacingOccurrencesOfString:@"Portal_" withString:@""]]; q += 16; cntE++; }
+                        uint64_t after = 0; SMURead(q, &after, 8);
+                        if (cntE >= 2) { lists++; SMULog(@"   -> СПИСОК 0x%lx: %d элем. (память %lu Б), следующее слово 0x%llx: %@", (unsigned long)st, cntE, (unsigned long)malloc_size((void *)st), (unsigned long long)after, nm); }
+                    }
+                }
+                free(buf);
+            }
+            ad += size;
+        }
+        SMULog(@"   -> РАЗВЕДКА СПИСКОВ: найдено %d", lists); SMULogFlush();
+    }
     SMULog(@"   -> портал-ваучер: готово (Mystery H=0x%lx, найдено определений: %@)", (unsigned long)mysH, [found allKeys]); SMULogFlush();
     SMUPokeApply();
 }
