@@ -926,6 +926,11 @@ static void SMUFixServerClock(void) {
 static NSMutableDictionary *gPokeFound;          // имя → адрес определения (найдено в куче)
 static uintptr_t gPokeMysH, gPokeMysI, gPokeVipH;   // gPokeVipH — штатная запись Portal_Vip_Silver (вкладка VIP)           // запись и исходное определение Mystery
 static BOOL gPokeReady;
+// ВИТРИНА (эксперимент): порталы со скриншотов Android-мода показываем при старте. Видимых записей типа «Специальный» у игры всего две,
+// поэтому занимаем неиспользуемые записи Portal_Standard_11..15: их определение подменяется на специальное — вкладка определяет по определению.
+static NSArray *SMUShowcase(void) { return @[@[@"Portal_Titan", @3], @[@"Portal_Titan6", @3], @[@"Portal_Unlimited_09", @3], @[@"Portal_Titan_ALL", @3], @[@"Portal_Unlimited_08", @3]]; }
+static NSArray *SMUShowcaseSlots(void) { return @[@"Portal_Standard_11", @"Portal_Standard_12", @"Portal_Standard_13", @"Portal_Standard_14", @"Portal_Standard_15"]; }
+static NSMutableDictionary *gSlotH, *gSlotOrig, *gSlotShown;   // слот → H / исходное I / что показано
 static NSString *gPokeShown;                     // что сейчас показано на месте Mystery (nil — исходный Mystery)
 
 // Привести запись Mystery в соответствие с ваучерами: показать первый портал с ваучером > 0, иначе вернуть Mystery.
@@ -934,6 +939,27 @@ static void SMUPokeApply(void) {
     if (gPokeVipH) {   // Vip_Silver — настоящая запись: ваучер = её счётчик «Забрать: N» (0 — обычная карточка с ценой)
         int32_t nv = (int32_t)SMUPortalVoucherCount(@"Portal_Vip_Silver"), cur = -1; SMURead(gPokeVipH + 0x10, &cur, 4);
         if (cur != nv) { *(int32_t *)(gPokeVipH + 0x10) = nv; SMULog(@"   -> портал-ваучер: Portal_Vip_Silver счётчик %d -> %d", cur, nv); }
+    }
+    {   // витрина: каждому порталу — свой слот
+        NSArray *sc = SMUShowcase(), *sl = SMUShowcaseSlots();
+        for (NSUInteger k = 0; k < sc.count && k < sl.count; k++) {
+            NSString *pn = sc[k][0], *slot = sl[k]; uintptr_t SH = (uintptr_t)[gSlotH[slot] unsignedLongLongValue];
+            if (!SH || !gPokeFound[pn]) continue;
+            NSInteger c = SMUPortalVoucherCount(pn);
+            if (c > 0) {
+                if (![gSlotShown[slot] isEqualToString:pn]) {
+                    uintptr_t I2 = (uintptr_t)[gPokeFound[pn] unsignedLongLongValue];
+                    uint64_t strong = 0; SMURead(I2 - 0x18 + 8, &strong, 8); *(uint64_t *)(I2 - 0x18 + 8) = strong + 1;
+                    *(uint64_t *)(SH) = I2; *(uint64_t *)(SH + 8) = I2 - 0x18; gSlotShown[slot] = pn;
+                }
+                *(int32_t *)(SH + 0x10) = (int32_t)c;
+                SMULog(@"   -> витрина: %@ показан на месте %@, «Забрать: %ld»", pn, slot, (long)c);
+            } else if (gSlotShown[slot]) {
+                uintptr_t oi = (uintptr_t)[gSlotOrig[slot] unsignedLongLongValue];
+                *(uint64_t *)(SH) = oi; *(uint64_t *)(SH + 8) = oi - 0x18; *(int32_t *)(SH + 0x10) = 0; [gSlotShown removeObjectForKey:slot];
+                SMULog(@"   -> витрина: %@ закончился, слот %@ возвращён", pn, slot);
+            }
+        }
     }
     NSString *show = nil; NSInteger n = 0;
     for (NSString *nm in @[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"]) {
@@ -972,10 +998,13 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
         if (!vtI) vtI = v;
         if ([name isEqualToString:@"Portal_Mystery"]) { mysH = H; mysI = I; }
         if ([name isEqualToString:@"Portal_Vip_Silver"]) vipH = H;
+        if ([SMUShowcaseSlots() containsObject:name]) { if (!gSlotH) { gSlotH = [NSMutableDictionary dictionary]; gSlotOrig = [NSMutableDictionary dictionary]; gSlotShown = [NSMutableDictionary dictionary]; }
+            gSlotH[name] = @(H); gSlotOrig[name] = @(I); }
     }
     if (!vtI || !mysH) return;
     done = YES;
-    NSArray *want = @[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"];
+    NSMutableArray *want = [@[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"] mutableCopy];
+    for (NSArray *sc in SMUShowcase()) [want addObject:sc[0]];
     NSMutableDictionary *found = [NSMutableDictionary dictionary];
     vm_address_t addr = 0;
     while (found.count < want.count) {
@@ -1008,6 +1037,8 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
         uint64_t f140 = 0; if (SMURead(I2 + 0x140, &f140, 8) && f140 == 0) *(uint64_t *)(I2 + 0x140) = 1;
     }
     gPokeFound = found; gPokeMysH = mysH; gPokeMysI = mysI; gPokeVipH = vipH; gPokeReady = YES;
+    // ЭКСПЕРИМЕНТ «витрина»: при каждом старте досыпаем ваучеры до начального количества
+    for (NSArray *sc in SMUShowcase()) { NSInteger have = SMUPortalVoucherCount(sc[0]), want0 = [sc[1] integerValue]; if (have < want0) SMUPortalVoucherAdd(sc[0], want0 - have); }
     SMULog(@"   -> портал-ваучер: готово (Mystery H=0x%lx, найдено определений: %@)", (unsigned long)mysH, [found allKeys]); SMULogFlush();
     SMUPokeApply();
 }
