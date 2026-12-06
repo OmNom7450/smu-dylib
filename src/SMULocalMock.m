@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r25 (R5: поиск поля фрагментов в памяти) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r26 (R5: RankUp-разблокировка + поле фрагментов) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();

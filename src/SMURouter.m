@@ -2128,6 +2128,22 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         }
         if ([lp hasSuffix:@"/validation/rankup.php"]) {
             SMUScanIfRequested(YES);
+            { // Безграничные (_R5) с рангом 0: «разблокировка» из фрагментов (1000 фрагментов = герой). _C/_UC/_R1-R4 идут прежним путём.
+              NSString *r5 = [preq[@"spider_id"] isKindOfClass:[NSString class]] ? preq[@"spider_id"] : @"";
+              NSString *rl = [r5 hasSuffix:@"_R5"] ? [[SMUProfile shared] costumeLineForId:r5] : nil;
+              NSArray *rp = [rl componentsSeparatedByString:@":"];
+              if (rl && rp.count >= 3 && [rp[2] integerValue] < 1) {
+                  NSInteger pc = SMUR5Pieces(r5);
+                  NSMutableDictionary *o = [NSMutableDictionary dictionaryWithObject:@(pc >= 1000 ? 1 : 0) forKey:@"success"];
+                  if (pc >= 1000) {
+                      SMUR5Register(r5, pc - 1000, YES);
+                      SMUR5MemSet(r5, 1, (float)[SMURanksTable(SMURarityIndex(r5))[@"RankPower"][0] doubleValue]);
+                      SMULog(@"   -> RankUp %@ (R5): разблокирован, списано 1000 фрагментов, остаток %ld", r5, (long)(pc - 1000));
+                  } else { o[@"error"] = @1; SMULog(@"   -> RankUp %@ (R5): отказ, фрагментов %ld/1000", r5, (long)pc); }
+                  if (preq[@"srequestID"]) o[@"srequestID"] = @[preq[@"srequestID"]];
+                  return SMUPortalResponseRaw(o);
+              } }
+            SMUScanIfRequested(YES);
             id ap = SMUConfig()[@"rankup_apply"];
             if (![ap isKindOfClass:[NSNumber class]] || [ap boolValue]) {
                 BOOL refused = NO;
