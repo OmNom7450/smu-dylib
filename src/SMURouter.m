@@ -1759,19 +1759,18 @@ static void SMUR5Register(NSString *sid, NSInteger pieces, BOOL unlock) {
     SMULog(@"   -> R5: %@ = %@", sid, nl);
 }
 // Подгоняем объект героя в памяти игры под запись профиля (загрузчик создаёт его с рангом 1): ранг/множитель/карты выставляем после регистрации.
-static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+static BOOL SMUR5ApplyMem(NSString *name, int32_t rank, float mult) {
         intptr_t slide = _dyld_get_image_vmaddr_slide(0);
         void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
         uintptr_t mgr = (uintptr_t)getMgr(), b = 0, e = 0;
-        if (!mgr || !SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b) { SMULog(@"   -> R5: память не прочиталась (%@)", name); return; }
+        if (!mgr || !SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b) { SMULog(@"   -> R5: память не прочиталась (%@)", name); return NO; }
         uintptr_t target = 0; NSMutableDictionary *objs = [NSMutableDictionary dictionary];
         for (uintptr_t it = b; it < e; it += 16) { uintptr_t o = 0, df = 0;
             if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
             NSString *n = SMUReadStdString(df + 8);
             if ([n hasSuffix:@"_R5"]) objs[n] = @(o);
             if ([n isEqualToString:name]) target = o; }
-        if (!target) { SMULog(@"   -> R5: %@ в памяти игры не найден", name); return; }
+        if (!target) { SMULog(@"   -> R5: %@ в памяти игры пока нет", name); return NO; }
         *(int32_t *)(target + 0x14) = 0; *(int32_t *)(target + 0x18) = rank; *(float *)(target + 0x28) = mult;
         SMULog(@"   -> R5: %@ в памяти: карты 0, ранг %d, x%.1f", name, rank, mult);
         // Фрагменты героя: поле +0x10 объекта костюма (геттер 0x100791ff8, сеттер 0x100792030; интерфейс показывает Pieces-[+0x10], PiecesCurrent/PiecesMax).
@@ -1779,7 +1778,12 @@ static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
           *(int32_t *)(target + 0x10) = (int32_t)want;
           SMULog(@"   -> R5: фрагменты %@ в памяти (+0x10): %d -> %ld", name, before, (long)want); }
         SMULogFlush();
-    });
+    return YES;
+}
+// Сразу (анимация карточек портала читает +0x10 в момент показа награды) и ещё раз через 5 с (после регистрации загрузчиком).
+static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
+    SMUR5ApplyMem(name, rank, mult);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5ApplyMem(name, rank, mult); });
 }
 static id gdvForPieces(void) {
     static id g = nil; if (!g) { NSData *dd = SMULoadResource(@"GameData.json"); g = dd ? [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil] : @0; }
