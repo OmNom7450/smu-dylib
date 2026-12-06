@@ -1733,6 +1733,19 @@ static NSString *SMUGrantCostumeInGame(NSString *name, NSInteger amount) {
     });
     return nil;
 }
+// Безграничные (_R5): строка 6 секций "ID:cards:rank:ts:power:xp,seed,stamina". Только профиль JSON — память игры и загрузчик не трогаем.
+static void SMUR5Register(NSString *sid, BOOL unlock) {
+    NSString *line = [[SMUProfile shared] costumeLineForId:sid];
+    NSMutableArray *p = line ? [[line componentsSeparatedByString:@":"] mutableCopy] : nil;
+    if (p.count < 6) p = [NSMutableArray arrayWithArray:@[sid, @"0", @"0", @"0", @"0.000000", [NSString stringWithFormat:@"0,%u,20", 1000000 + arc4random_uniform(9000000)]]];
+    if (unlock && [p[2] integerValue] < 1) {
+        double rp = [SMURanksTable(SMURarityIndex(sid))[@"RankPower"][0] doubleValue];
+        p[2] = @"1"; p[3] = [NSString stringWithFormat:@"%ld", (long)time(NULL)]; p[4] = [NSString stringWithFormat:@"%.6f", rp];
+    }
+    NSString *nl = [p componentsJoinedByString:@":"];
+    SMUStoreCostumeLine(sid, nl);
+    SMULog(@"   -> R5: %@ = %@", sid, nl);
+}
 static id gdvForPieces(void) {
     static id g = nil; if (!g) { NSData *dd = SMULoadResource(@"GameData.json"); g = dd ? [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil] : @0; }
     return g;
@@ -2299,14 +2312,17 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 NSInteger need = 1000, cardsOut = hero ? tot / need : 0;
                 if (cardsOut > 0) {
                     tot -= cardsOut * need;
-                    NSString *ge = SMUGrantCostumeInGame(hero, cardsOut);
-                    SMULog(@"   -> портал: фрагменты %@ -> карт героя %@: %ld (списано %ld) %@", item, hero, (long)cardsOut, (long)(cardsOut * need), ge ?: @"");
-                }
+                    SMUR5Register(hero, YES);
+                    SMULog(@"   -> портал: фрагменты %@ -> герой %@ разблокирован (списано %ld)", item, hero, (long)(cardsOut * need));
+                } else if (hero) SMUR5Register(hero, NO);
                 [[SMUProfile shared] setPieceCount:tot forId:item];
                 SMULoadBackupIfNeeded();
                 if ([gSMUBackup[@"Inventory"] isKindOfClass:[NSMutableDictionary class]]) { gSMUBackup[@"Inventory"][item] = @(tot); SMUSaveBackup(); }
                 SMULog(@"   -> портал: фрагменты %@ = %ld", item, (long)tot);
-                rv[@"inventory"] = @{item: @(tot)};
+                { NSMutableDictionary *ri2 = [NSMutableDictionary dictionaryWithObject:@(tot) forKey:item];
+                  NSString *hl = hero ? [[SMUProfile shared] costumeLineForId:hero] : nil;
+                  if (hl) ri2[@"Costumes"] = @{hero: hl};
+                  rv[@"inventory"] = ri2; }
             } else {
             { NSString *ge = SMUGrantCostumeInGame(item, [amt integerValue]); if (ge) SMULog(@"   -> портал: выдача не удалась: %@", ge); }
             }
