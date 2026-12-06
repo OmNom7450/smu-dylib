@@ -1046,31 +1046,40 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     // РАЗВЕДКА СПИСКОВ (только чтение): ищем в куче массивы из 16-байтовых элементов, первое слово которых — указатель H известной записи.
     // По именам видно, из каких порталов состоит каждый список (список вкладки «Специальный» и т.д.). Отключается ключом smu_scan_off.
     if (![[NSUserDefaults standardUserDefaults] objectForKey:@"smu_scan_off"]) {
+      NSDictionary *hnames = [gHNames copy];
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{   // в фоне, чтобы игра не подвисала; не дольше 8 секунд
+        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
         NSMutableSet *starts = [NSMutableSet set]; int lists = 0; vm_address_t ad = 0;
-        while (lists < 12) {
+        while (lists < 4 && CFAbsoluteTimeGetCurrent() - t0 < 8.0) {
             vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
             if (vm_region_64(mach_task_self(), &ad, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
             if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size < (512u << 20)) {
                 size_t chunk = 1 << 20; uint8_t *buf = malloc(chunk);
-                for (size_t off = 0; off < size && lists < 12; off += chunk) {
+                for (size_t off = 0; off < size && lists < 4 && CFAbsoluteTimeGetCurrent() - t0 < 8.0; off += chunk) {
                     size_t n = MIN(chunk, (size_t)size - off); vm_size_t got = 0;
                     if (vm_read_overwrite(mach_task_self(), ad + off, n, (vm_address_t)buf, &got) != KERN_SUCCESS) continue;
-                    for (size_t i = 0; i + 8 <= got && lists < 12; i += 8) {
-                        uint64_t w = *(uint64_t *)(buf + i); if (w < 0x100000000ULL || !gHNames[@(w)]) continue;
+                    for (size_t i = 0; i + 8 <= got && lists < 4; i += 8) {
+                        uint64_t w = *(uint64_t *)(buf + i); if (w < 0x100000000ULL || !hnames[@(w)]) continue;
                         uintptr_t at = (uintptr_t)ad + off + i, st = at; uint64_t x = 0;
-                        while (st >= 16 && SMURead(st - 16, &x, 8) && gHNames[@(x)]) st -= 16;      // назад до начала массива
+                        while (st >= 16 && SMURead(st - 16, &x, 8) && hnames[@(x)]) st -= 16;
                         if ([starts containsObject:@(st)]) continue; [starts addObject:@(st)];
-                        NSMutableString *nm = [NSMutableString string]; int cntE = 0; uintptr_t q = st;
-                        while (SMURead(q, &x, 8) && gHNames[@(x)] && cntE < 200) { [nm appendFormat:@"%@ ", [gHNames[@(x)] stringByReplacingOccurrencesOfString:@"Portal_" withString:@""]]; q += 16; cntE++; }
-                        uint64_t after = 0; SMURead(q, &after, 8);
-                        if (cntE >= 2) { lists++; SMULog(@"   -> СПИСОК 0x%lx: %d элем. (память %lu Б), следующее слово 0x%llx: %@", (unsigned long)st, cntE, (unsigned long)malloc_size((void *)st), (unsigned long long)after, nm); }
+                        size_t cap = malloc_size((void *)st) / 16; if (cap < 2 || cap > 128) continue;
+                        NSMutableString *nm = [NSMutableString string]; int known = 0;
+                        for (size_t k = 0; k < cap; k++) {   // ВСЕ места списка: имя записи или «?адрес»
+                            uint64_t h = 0, c = 0; SMURead(st + k * 16, &h, 8); SMURead(st + k * 16 + 8, &c, 8);
+                            NSString *nn = hnames[@(h)];
+                            if (nn) { known++; [nm appendFormat:@"%@ ", [nn stringByReplacingOccurrencesOfString:@"Portal_" withString:@""]]; }
+                            else [nm appendFormat:@"?%llx/%llx ", (unsigned long long)h, (unsigned long long)c];
+                        }
+                        if (known >= 2) { lists++; SMULog(@"   -> СПИСОК 0x%lx: мест %lu, известных записей %d: %@", (unsigned long)st, (unsigned long)cap, known, nm); }
                     }
                 }
                 free(buf);
             }
             ad += size;
         }
-        SMULog(@"   -> РАЗВЕДКА СПИСКОВ: найдено %d", lists); SMULogFlush();
+        SMULog(@"   -> РАЗВЕДКА СПИСКОВ: найдено %d, %.1f с", lists, CFAbsoluteTimeGetCurrent() - t0); SMULogFlush();
+      });
     }
     SMULog(@"   -> портал-ваучер: готово (Mystery H=0x%lx, найдено определений: %@)", (unsigned long)mysH, [found allKeys]); SMULogFlush();
     SMUPokeApply();
