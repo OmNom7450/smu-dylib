@@ -2476,10 +2476,10 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                   gR5CardsAdd = cardsAdd;
                   if (now && ![ul containsObject:hero]) { [ul addObject:hero]; [[NSUserDefaults standardUserDefaults] setObject:ul forKey:@"smu_r5_unlocked"]; }
                   if (hero) {
-                      NSString *ge = SMUGrantCostumeInGame(hero, 0); // регистрация в памяти игры (через 3 сек); может переписать строку профиля
-                      if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge);
-                      SMUR5Register(hero, tot, unl);              // итоговая строка профиля — после выдачи
-                      SMUR5MemSet(hero, unl ? 1 : 0, unl ? (float)[SMURanksTable(SMURarityIndex(hero))[@"RankPower"][0] doubleValue] : 0.0f);
+                      // Герой _R5 пишется ТОЛЬКО в сохранение (профиль + ответ портала). В память игры (загрузчик костюмов) не добавляем —
+                      // игра прочитает его из сохранения сама (при следующем входе).
+                      if (![[SMUProfile shared] costumeLineForId:hero]) { [[SMUProfile shared] setCostumeLine:[NSString stringWithFormat:@"%@:0:0:0:0.000000:0,%u,20", hero, 1000000 + arc4random_uniform(9000000)] forId:hero]; }
+                      SMUR5Register(hero, tot, unl);
                       SMUR5Animate(hero, oldPc, [amt integerValue]);
                       if (cardsOut > 0) SMULog(@"   -> портал: фрагменты %@ -> карт %ld (%@), списано %ld, остаток %ld", item, (long)cardsOut, now ? @"герой собран" : @"+карты героя", (long)(cardsOut * need), (long)tot);
                   } }
