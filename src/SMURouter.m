@@ -1804,6 +1804,39 @@ static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5ApplyMem(name, rank, mult, YES); });
 }
+// Игровой разбор строки костюма (Costume::ParseFromStrings, 0x1007921bc): сам обновляет ранг/карты/множитель/фрагменты и, если [+0x10]
+// изменилось, ставит в очередь попап прогресса карточки (0x1007926c8 -> Init/PlayCardProgressAnimation).
+static void SMUMakeStd(uint8_t *dst, NSString *str) {
+    const char *c = str.UTF8String; size_t n = strlen(c); memset(dst, 0, 24);
+    if (n <= 22) { memcpy(dst, c, n); dst[23] = (uint8_t)n; }
+    else { char *b = (char *)malloc(n + 1); memcpy(b, c, n + 1); *(char **)dst = b; *(uint64_t *)(dst + 8) = n; *(uint64_t *)(dst + 16) = ((uint64_t)(n + 1)) | 0x8000000000000000ULL; }
+}
+static void SMUR5Animate(NSString *name, NSInteger oldPieces) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSString *line = [[SMUProfile shared] costumeLineForId:name];
+        NSArray *parts = [line componentsSeparatedByString:@":"];
+        if (parts.count < 5 || parts.count > 8) { SMULog(@"   -> R5: анимация %@: строка не разобрана (%@)", name, line); return; }
+        intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+        void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+        uintptr_t mgr = (uintptr_t)getMgr(), b = 0, e = 0, target = 0;
+        if (!mgr || !SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b) return;
+        for (uintptr_t it = b; it < e; it += 16) { uintptr_t o = 0, df = 0;
+            if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
+            if ([SMUReadStdString(df + 8) isEqualToString:name]) { target = o; break; } }
+        if (!target) { SMULog(@"   -> R5: анимация %@: героя ещё нет в памяти", name); return; }
+        size_t cnt = parts.count; uint8_t *vec = (uint8_t *)calloc(cnt, 24);
+        for (size_t i = 0; i < cnt; i++) SMUMakeStd(vec + i * 24, parts[i]);
+        uintptr_t hdr[3] = {(uintptr_t)vec, (uintptr_t)(vec + cnt * 24), (uintptr_t)(vec + cnt * 24)};
+        int32_t before = 0; SMURead(target + 0x10, &before, 4);
+        // старое значение «сколько не хватает» = 1000 - фрагменты до награды, чтобы игра увидела изменение и запустила анимацию
+        *(int32_t *)(target + 0x10) = 1000 - (int32_t)oldPieces;
+        void (*parse)(void *, void *) = (void (*)(void *, void *))(0x1007921bc + slide);
+        parse((void *)target, hdr);
+        int32_t after = 0; SMURead(target + 0x10, &after, 4);
+        SMULog(@"   -> R5: игровой разбор строки %@: [+0x10] %d -> %d (было фрагментов %ld)", name, before, after, (long)oldPieces);
+        SMULogFlush();
+    });
+}
 static id gdvForPieces(void) {
     static id g = nil; if (!g) { NSData *dd = SMULoadResource(@"GameData.json"); g = dd ? [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil] : @0; }
     return g;
@@ -2382,6 +2415,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 NSArray *chars = [gd2 isKindOfClass:[NSDictionary class]] ? gd2[@"Characters"] : nil;
                 for (NSDictionary *ch in chars)
                     if ([ch[@"PieceName"] isEqual:item]) { hero = ch[@"Name"]; break; }
+                NSInteger oldPc = hero ? SMUR5Pieces(hero) : 0;
                 NSInteger tot = (hero ? SMUR5Pieces(hero) : 0) + [amt integerValue];
                 NSInteger need = 1000;
                 { NSString *pl0 = hero ? [[SMUProfile shared] costumeLineForId:hero] : nil;
@@ -2395,6 +2429,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                       if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge);
                       SMUR5Register(hero, tot, unl);              // итоговая строка профиля — после выдачи
                       SMUR5MemSet(hero, unl ? 1 : 0, unl ? (float)[SMURanksTable(SMURarityIndex(hero))[@"RankPower"][0] doubleValue] : 0.0f);
+                      SMUR5Animate(hero, oldPc);
                       if (now) SMULog(@"   -> портал: фрагменты %@ -> герой %@ разблокирован (списано %ld)", item, hero, (long)need);
                   } }
                 SMULog(@"   -> портал: фрагменты %@ = %ld", item, (long)tot);
