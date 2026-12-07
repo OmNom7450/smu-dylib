@@ -54,6 +54,23 @@
         for (NSString *kk in cs) if ([kk hasPrefix:@"Piece_"]) { if (!cm) cm = [cs mutableCopy]; [cm removeObjectForKey:kk]; }
         if (cm) { _inventory[@"Costumes"] = cm; SMULog(@"profile: удалены ошибочные Piece_* из Costumes"); }
     }
+    { // r37: однократный сброс тестовых фрагментов/рангов Безграничных (_R5) — все начинают с 0 фрагментов, ранг 0
+        NSUserDefaults *udr = [NSUserDefaults standardUserDefaults];
+        if (![udr boolForKey:@"smu_r5_reset_v37"]) {
+            NSMutableDictionary *cm = [_inventory[@"Costumes"] isKindOfClass:[NSDictionary class]] ? [_inventory[@"Costumes"] mutableCopy] : [NSMutableDictionary dictionary];
+            for (NSString *kk in [cm allKeys]) if ([kk hasSuffix:@"_R5"]) {
+                NSArray *pp = [cm[kk] componentsSeparatedByString:@":"];
+                NSString *seed = @"1234567", *st = @"20";
+                NSString *tail = pp.count >= 6 ? pp[5] : (pp.count == 5 ? pp[4] : nil);   // "N,seed,stamina" (6 секций) или "power,seed,stamina" (5)
+                NSArray *t2 = [tail componentsSeparatedByString:@","];
+                if (t2.count > 2) { seed = t2[1]; st = t2[2]; }
+                cm[kk] = [NSString stringWithFormat:@"%@:0:0:0:0.000000:0,%@,%@", kk, seed, st];
+            }
+            _inventory[@"Costumes"] = cm;
+            [udr removeObjectForKey:@"smu_r5_unlocked"]; [udr setBool:YES forKey:@"smu_r5_reset_v37"]; [udr synchronize];
+            SMULog(@"profile: r37 — фрагменты и ранг Безграничных сброшены (0 фрагментов, ранг 0)");
+        }
+    }
     { // миграция r22: ключи "Piece_X" в inventory -> 6-я секция строки "Costume_X" (как в настоящем сохранении)
         NSMutableDictionary *cm = [_inventory[@"Costumes"] isKindOfClass:[NSDictionary class]] ? [_inventory[@"Costumes"] mutableCopy] : [NSMutableDictionary dictionary];
         for (NSString *kk in [_inventory allKeys]) {

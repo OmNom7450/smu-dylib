@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r36 (R5: 1000 фрагментов = карта всегда) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r37 (R5: карта за 1000, сброс тестовых данных) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();
