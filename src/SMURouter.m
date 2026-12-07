@@ -1754,10 +1754,10 @@ static void SMUR5Register(NSString *sid, NSInteger pieces, BOOL unlock) {
     NSString *seed = tail.count > 1 ? tail[1] : [NSString stringWithFormat:@"%u", 1000000 + arc4random_uniform(9000000)];
     NSString *st = tail.count > 2 ? tail[2] : @"20";
     p[5] = [NSString stringWithFormat:@"%ld,%@,%@", (long)pieces, seed, st];
-    if (unlock && [p[2] integerValue] < 1) {
+    if (unlock) {
         double rp = [SMURanksTable(SMURarityIndex(sid))[@"RankPower"][0] doubleValue];
         p[2] = @"1"; p[4] = [NSString stringWithFormat:@"%.6f", rp];
-    }
+    } else { p[2] = @"0"; p[3] = @"0"; p[4] = @"0.000000"; }   // не собран: ранг 0 (выдача могла записать ранг 1)
     // Собранный герой без остатка хранится 5-секционно, как у остальных: "ID:0:1:0:19.000000,seed,20" (6-я секция — только пока фрагменты > 0).
     if ([p[2] integerValue] >= 1 && pieces <= 0) { p[4] = [NSString stringWithFormat:@"%@,%@,%@", p[4], seed, st]; [p removeLastObject]; }
     NSString *nl = [p componentsJoinedByString:@":"];
@@ -1793,6 +1793,15 @@ static BOOL SMUR5ApplyMem(NSString *name, int32_t rank, float mult, BOOL initR) 
 // Сразу (анимация карточек портала читает +0x10 в момент показа награды) и ещё раз через 5 с (после регистрации загрузчиком).
 static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
     SMUR5ApplyMem(name, rank, mult, NO);
+    for (NSNumber *dl in @[@1.5, @3.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        intptr_t sl = _dyld_get_image_vmaddr_slide(0); void *(*gm)(void) = (void *(*)(void))(0x1003d7444 + sl);
+        uintptr_t mg = (uintptr_t)gm(), bb = 0, ee = 0;
+        if (!mg || !SMURead(mg + 0x38, &bb, 8) || !SMURead(mg + 0x40, &ee, 8)) return;
+        for (uintptr_t it = bb; it < ee; it += 16) { uintptr_t o = 0, df = 0;
+            if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
+            if ([SMUReadStdString(df + 8) isEqualToString:name]) { int32_t r = 0, rk = 0; SMURead(o + 0x10, &r, 4); SMURead(o + 0x18, &rk, 4);
+                SMULog(@"   -> R5: через %.1f с %@: [+0x10]=%d ранг=%d", [dl doubleValue], name, r, rk); break; } }
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5ApplyMem(name, rank, mult, YES); });
 }
 static id gdvForPieces(void) {
@@ -2390,7 +2399,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                   } }
                 SMULog(@"   -> портал: фрагменты %@ = %ld", item, (long)tot);
                 { NSString *hl = hero ? [[SMUProfile shared] costumeLineForId:hero] : nil;
-                  if (hl) rv[@"inventory"] = @{@"Costumes": @{hero: hl}}; }
+                  if (hl) rv[@"inventory"] = @{@"Costumes": @{hero: hl}};
+                  SMULog(@"   -> R5: ответ портала inventory = %@", rv[@"inventory"]); }
             } else {
             { NSString *ge = SMUGrantCostumeInGame(item, [amt integerValue]); if (ge) SMULog(@"   -> портал: выдача не удалась: %@", ge); }
             }

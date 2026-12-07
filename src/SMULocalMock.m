@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r30 (R5: анимацию запускает игра сама) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r31 (R5: ранг по флагу + диагностика R) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();
