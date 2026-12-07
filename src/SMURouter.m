@@ -979,23 +979,19 @@ static void SMUPokeApply(void) {
     }
 
     // Собираем ВСЕ порталы с ваучером > 0 (без break — не «по одному»)
-    // Безлимитный режим появления: берём все кандидаты (Uncommon/Rare/Epic + все порталы из SMUShowcase без лимита)
     NSMutableArray<NSDictionary *> *active = [NSMutableArray array];
     NSMutableArray *cands = [@[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"] mutableCopy];
     for (NSArray *sc in SMUShowcase()) {
-        if ([sc isKindOfClass:[NSArray class]] && sc.count > 0 && ![cands containsObject:sc[0]]) {
-            [cands addObject:sc[0]];
-        }
+        if (![cands containsObject:sc[0]]) [cands addObject:sc[0]];
     }
     for (NSString *nm in cands) {
-        if (!gPokeFound[nm]) continue;
         NSInteger c = SMUPortalVoucherCount(nm);
-        // Безлимит: если ваучеров нет, всё равно показываем (счётчик минимум 1), без обрезки по количеству
-        NSInteger shownCount = c > 0 ? c : 1;
-        [active addObject:@{@"name": nm, @"count": @(shownCount)}];
+        if (c > 0 && gPokeFound[nm]) {
+            [active addObject:@{@"name": nm, @"count": @(c)}];
+        }
     }
 
-    // Собираем доступные слоты H (кроме Mystery и Vip_Silver), сортируем сверху вниз
+    // Берём доступные слоты H (кроме Mystery и Vip_Silver), отсортированные сверху вниз по адресу
     NSMutableArray<NSNumber *> *slots = [NSMutableArray array];
     for (NSNumber *hNum in gHNames) {
         uintptr_t hv = (uintptr_t)hNum.unsignedLongLongValue;
@@ -1006,10 +1002,9 @@ static void SMUPokeApply(void) {
         }
     }
     [slots sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
-        return [a compare:b];
+        return [a compare:b]; // если в UI порядок снизу вверх, поменяй на [b compare:a]
     }];
 
-    // Раскладываем все активные порталы по слотам сверху вниз без лимита на их появление
     for (NSUInteger i = 0; i < slots.count; i++) {
         uintptr_t H = (uintptr_t)slots[i].unsignedLongLongValue;
         if (i < active.count) {
@@ -1022,7 +1017,7 @@ static void SMUPokeApply(void) {
             *(uint64_t *)(H) = I2;
             *(uint64_t *)(H + 8) = I2 - 0x18;
             *(int32_t *)(H + 0x10) = cnt;
-            SMULog(@"   -> портал [безлимит, слот %lu, H=0x%lx]: %@ («Забрать: %d»)", (unsigned long)i, (unsigned long)H, nm, cnt);
+            SMULog(@"   -> портал-ваучер [слот %lu, H=0x%lx]: %@ («Забрать: %d»)", (unsigned long)i, (unsigned long)H, nm, cnt);
         } else {
             NSNumber *origNum = gPokeOrigSlotI[slots[i]];
             if (origNum) {
@@ -1033,14 +1028,6 @@ static void SMUPokeApply(void) {
             *(int32_t *)(H + 0x10) = 0;
         }
     }
-
-    // Mystery оставляем с исходным определением, чтобы он не скрывался
-    if (gPokeMysI) {
-        *(uint64_t *)(gPokeMysH) = gPokeMysI;
-        *(uint64_t *)(gPokeMysH + 8) = gPokeMysI - 0x18;
-        *(int32_t *)(gPokeMysH + 0x10) = 0;
-    }
-
     gPokeShown = active.count ? active.firstObject[@"name"] : nil;
     SMULogFlush();
 }
@@ -1845,28 +1832,15 @@ static void SMUMakeStd(uint8_t *dst, NSString *str) {
 }
 // Анимация прогресса карточки: напрямую то, что делает игра при получении фрагментов — ShowCardProgress(имя, выпало, стало_всего)
 // (0x1007926c8) ставит событие POPUP_CARD_PROGRESS; попап сам задаёт PiecesAmount/PiecesCurrent/PiecesMax и запускает Init/PlayCardProgressAnimation.
-static void SMUR5Animate(NSString *name, NSInteger oldPieces, NSInteger amount) {
-    // Этапами по 1000: PiecesCount (было) + выпавшее до 1000/1000 -> анимация -> (карта/разблокировка) -> счётчик 0 -> остаток следующим этапом.
-    NSMutableArray *steps = [NSMutableArray array];
-    NSInteger cur = MAX(oldPieces, 0), rem = MAX(amount, 0);
-    while (rem > 0 && steps.count < 12) {
-        NSInteger take = MIN(rem, 1000 - cur);
-        if (take <= 0) { cur = 0; continue; }
-        cur += take; rem -= take;
-        [steps addObject:@[@(take), @(cur)]];
-        if (cur >= 1000) cur = 0;   // собрана карта — счётчик сбрасывается
-    }
-    for (NSUInteger k = 0; k < steps.count; k++) {
-        NSInteger take = [steps[k][0] integerValue], tot = [steps[k][1] integerValue];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((1.2 + 4.5 * k) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-            uint8_t *nm = (uint8_t *)calloc(1, 24); SMUMakeStd(nm, name);
-            void (*show)(void *, int, int) = (void (*)(void *, int, int))(0x1007926c8 + slide);
-            show(nm, (int)take, (int)tot);
-            SMULog(@"   -> R5: анимация прогресса %@ (этап %lu): выпало %ld, стало %ld/1000%@", name, (unsigned long)k + 1, (long)take, (long)tot, tot >= 1000 ? @" — карта/разблокировка" : @"");
-            SMULogFlush();
-        });
-    }
+static void SMUR5Animate(NSString *name, NSInteger amount, NSInteger total) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+        uint8_t *nm = (uint8_t *)calloc(1, 24); SMUMakeStd(nm, name);
+        void (*show)(void *, int, int) = (void (*)(void *, int, int))(0x1007926c8 + slide);
+        show(nm, (int)amount, (int)MIN(total, (NSInteger)1000));
+        SMULog(@"   -> R5: анимация прогресса %@: выпало %ld, стало %ld/1000", name, (long)amount, (long)MIN(total, (NSInteger)1000));
+        SMULogFlush();
+    });
 }
 static id gdvForPieces(void) {
     static id g = nil; if (!g) { NSData *dd = SMULoadResource(@"GameData.json"); g = dd ? [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil] : @0; }
@@ -2468,7 +2442,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                       if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge);
                       SMUR5Register(hero, tot, unl);              // итоговая строка профиля — после выдачи
                       SMUR5MemSet(hero, unl ? 1 : 0, unl ? (float)[SMURanksTable(SMURarityIndex(hero))[@"RankPower"][0] doubleValue] : 0.0f);
-                      SMUR5Animate(hero, oldPc, [amt integerValue]);
+                      SMUR5Animate(hero, [amt integerValue], cardsOut > 0 ? need : tot);
                       if (cardsOut > 0) SMULog(@"   -> портал: фрагменты %@ -> карт %ld (%@), списано %ld, остаток %ld", item, (long)cardsOut, now ? @"герой собран" : @"+карты героя", (long)(cardsOut * need), (long)tot);
                   } }
                 SMULog(@"   -> портал: фрагменты %@ = %ld", item, (long)tot);
