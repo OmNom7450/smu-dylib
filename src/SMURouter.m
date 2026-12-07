@@ -1811,29 +1811,15 @@ static void SMUMakeStd(uint8_t *dst, NSString *str) {
     if (n <= 22) { memcpy(dst, c, n); dst[23] = (uint8_t)n; }
     else { char *b = (char *)malloc(n + 1); memcpy(b, c, n + 1); *(char **)dst = b; *(uint64_t *)(dst + 8) = n; *(uint64_t *)(dst + 16) = ((uint64_t)(n + 1)) | 0x8000000000000000ULL; }
 }
-static void SMUR5Animate(NSString *name, NSInteger oldPieces) {
+// Анимация прогресса карточки: напрямую то, что делает игра при получении фрагментов — ShowCardProgress(имя, выпало, стало_всего)
+// (0x1007926c8) ставит событие POPUP_CARD_PROGRESS; попап сам задаёт PiecesAmount/PiecesCurrent/PiecesMax и запускает Init/PlayCardProgressAnimation.
+static void SMUR5Animate(NSString *name, NSInteger amount, NSInteger total) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        NSString *line = [[SMUProfile shared] costumeLineForId:name];
-        NSArray *parts = [line componentsSeparatedByString:@":"];
-        if (parts.count < 5 || parts.count > 8) { SMULog(@"   -> R5: анимация %@: строка не разобрана (%@)", name, line); return; }
         intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-        void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
-        uintptr_t mgr = (uintptr_t)getMgr(), b = 0, e = 0, target = 0;
-        if (!mgr || !SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b) return;
-        for (uintptr_t it = b; it < e; it += 16) { uintptr_t o = 0, df = 0;
-            if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
-            if ([SMUReadStdString(df + 8) isEqualToString:name]) { target = o; break; } }
-        if (!target) { SMULog(@"   -> R5: анимация %@: героя ещё нет в памяти", name); return; }
-        size_t cnt = parts.count; uint8_t *vec = (uint8_t *)calloc(cnt, 24);
-        for (size_t i = 0; i < cnt; i++) SMUMakeStd(vec + i * 24, parts[i]);
-        uintptr_t hdr[3] = {(uintptr_t)vec, (uintptr_t)(vec + cnt * 24), (uintptr_t)(vec + cnt * 24)};
-        int32_t before = 0; SMURead(target + 0x10, &before, 4);
-        // старое значение «сколько не хватает» = 1000 - фрагменты до награды, чтобы игра увидела изменение и запустила анимацию
-        *(int32_t *)(target + 0x10) = 1000 - (int32_t)oldPieces;
-        void (*parse)(void *, void *) = (void (*)(void *, void *))(0x1007921bc + slide);
-        parse((void *)target, hdr);
-        int32_t after = 0; SMURead(target + 0x10, &after, 4);
-        SMULog(@"   -> R5: игровой разбор строки %@: [+0x10] %d -> %d (было фрагментов %ld)", name, before, after, (long)oldPieces);
+        uint8_t *nm = (uint8_t *)calloc(1, 24); SMUMakeStd(nm, name);
+        void (*show)(void *, int, int) = (void (*)(void *, int, int))(0x1007926c8 + slide);
+        show(nm, (int)amount, (int)MIN(total, (NSInteger)1000));
+        SMULog(@"   -> R5: анимация прогресса %@: выпало %ld, стало %ld/1000", name, (long)amount, (long)MIN(total, (NSInteger)1000));
         SMULogFlush();
     });
 }
@@ -2429,7 +2415,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                       if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge);
                       SMUR5Register(hero, tot, unl);              // итоговая строка профиля — после выдачи
                       SMUR5MemSet(hero, unl ? 1 : 0, unl ? (float)[SMURanksTable(SMURarityIndex(hero))[@"RankPower"][0] doubleValue] : 0.0f);
-                      SMUR5Animate(hero, oldPc);
+                      SMUR5Animate(hero, [amt integerValue], now ? need : tot);
                       if (now) SMULog(@"   -> портал: фрагменты %@ -> герой %@ разблокирован (списано %ld)", item, hero, (long)need);
                   } }
                 SMULog(@"   -> портал: фрагменты %@ = %ld", item, (long)tot);

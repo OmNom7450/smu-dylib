@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r32 (R5: игровой разбор строки -> анимация) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r33 (R5: прямой вызов анимации прогресса) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();
