@@ -1742,6 +1742,7 @@ static NSInteger SMUR5Pieces(NSString *sid) {
     return p.count >= 6 ? [p[5] integerValue] : 0;   // "0.000000:950,seed,20" -> 950
 }
 // pieces — число фрагментов (в настоящих сохранениях хранится в 6-й секции: "ID:0:0:0:0.000000:950,seed,20"); unlock — собран (ранг 1, множитель 19).
+static NSInteger gR5CardsAdd = 0;   // сколько карт добавить при ближайшей записи строки
 static void SMUR5Register(NSString *sid, NSInteger pieces, BOOL unlock) {
     NSString *line = [[SMUProfile shared] costumeLineForId:sid];
     NSMutableArray *p = line ? [[line componentsSeparatedByString:@":"] mutableCopy] : nil;
@@ -1752,6 +1753,7 @@ static void SMUR5Register(NSString *sid, NSInteger pieces, BOOL unlock) {
         p[4] = pw; [p addObject:tl5];
     }
     if (p.count < 6) p = [NSMutableArray arrayWithArray:@[sid, @"0", @"0", @"0", @"0.000000", [NSString stringWithFormat:@"0,%u,20", 1000000 + arc4random_uniform(9000000)]]];
+    if (gR5CardsAdd > 0) { p[1] = [NSString stringWithFormat:@"%ld", (long)([p[1] integerValue] + gR5CardsAdd)]; gR5CardsAdd = 0; }
     NSArray *tail = [p[5] componentsSeparatedByString:@","];
     NSString *seed = tail.count > 1 ? tail[1] : [NSString stringWithFormat:@"%u", 1000000 + arc4random_uniform(9000000)];
     NSString *st = tail.count > 2 ? tail[2] : @"20";
@@ -1779,8 +1781,8 @@ static BOOL SMUR5ApplyMem(NSString *name, int32_t rank, float mult, BOOL initR) 
             if ([n hasSuffix:@"_R5"]) objs[n] = @(o);
             if ([n isEqualToString:name]) target = o; }
         if (!target) { SMULog(@"   -> R5: %@ в памяти игры пока нет", name); return NO; }
-        *(int32_t *)(target + 0x14) = 0; *(int32_t *)(target + 0x18) = rank; *(float *)(target + 0x28) = mult;
-        SMULog(@"   -> R5: %@ в памяти: карты 0, ранг %d, x%.1f", name, rank, mult);
+        { NSArray *cp = [[[SMUProfile shared] costumeLineForId:name] componentsSeparatedByString:@":"]; *(int32_t *)(target + 0x14) = cp.count > 1 ? (int32_t)[cp[1] integerValue] : 0; } *(int32_t *)(target + 0x18) = rank; *(float *)(target + 0x28) = mult;
+        SMULog(@"   -> R5: %@ в памяти: ранг %d, x%.1f", name, rank, mult);
         // Фрагменты героя: поле +0x10 объекта костюма (геттер 0x100791ff8, сеттер 0x100792030; интерфейс показывает Pieces-[+0x10], PiecesCurrent/PiecesMax).
         // [+0x10] = Pieces - фрагменты (сколько НЕ хватает; -1 = ещё не задано). Игра сама заполняет его, когда разбирает строку костюма
         // "ID:cards:rank:ts:power:ФРАГМЕНТЫ,seed,stamina" из ответа портала, и при изменении запускает анимацию прогресса карточки
@@ -1803,8 +1805,9 @@ static void SMUR5InitAll(void) {
         NSString *nm = SMUReadStdString(df + 8);
         if (![nm hasSuffix:@"_R5"]) continue;
         int32_t cur = 0; if (!SMURead(o + 0x10, &cur, 4)) continue;
-        if (cur < 0 || cur > 1000) { *(int32_t *)(o + 0x10) = 1000 - (int32_t)SMUR5Pieces(nm); n++; } }
-    if (n) SMULog(@"   -> R5: фрагменты по умолчанию 0 (было -1) у героев: %d", n);
+        int32_t want = 1000 - (int32_t)SMUR5Pieces(nm);
+        if (cur != want) { *(int32_t *)(o + 0x10) = want; n++; } }
+    if (n) SMULog(@"   -> R5: счётчик фрагментов синхронизирован с профилем у героев: %d", n);
 }
 // Сразу (анимация карточек портала читает +0x10 в момент показа награды) и ещё раз через 5 с (после регистрации загрузчиком).
 static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
@@ -2188,6 +2191,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                   NSMutableDictionary *o = [NSMutableDictionary dictionaryWithObject:@(pc >= 1000 ? 1 : 0) forKey:@"success"];
                   if (pc >= 1000) {
                       SMUR5Register(r5, pc - 1000, YES);
+                      { NSMutableArray *ul2 = [([[NSUserDefaults standardUserDefaults] arrayForKey:@"smu_r5_unlocked"] ?: @[]) mutableCopy];
+                        if (![ul2 containsObject:r5]) { [ul2 addObject:r5]; [[NSUserDefaults standardUserDefaults] setObject:ul2 forKey:@"smu_r5_unlocked"]; } }
                       SMUR5MemSet(r5, 1, (float)[SMURanksTable(SMURarityIndex(r5))[@"RankPower"][0] doubleValue]);
                       SMULog(@"   -> RankUp %@ (R5): разблокирован, списано 1000 фрагментов, остаток %ld", r5, (long)(pc - 1000));
                   } else { o[@"error"] = @1; SMULog(@"   -> RankUp %@ (R5): отказ, фрагментов %ld/1000", r5, (long)pc); }
@@ -2422,17 +2427,23 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 NSInteger need = 1000;
                 { NSString *pl0 = hero ? [[SMUProfile shared] costumeLineForId:hero] : nil;
                   NSArray *pp0 = [pl0 componentsSeparatedByString:@":"];
-                  BOOL had = pp0.count >= 3 && [pp0[2] integerValue] >= 1;   // герой уже собран — ранг не понижаем
-                  BOOL now = !had && hero && tot >= need;
-                  if (now) tot -= need;
+                  (void)pp0;
+                  NSMutableArray *ul = [([[NSUserDefaults standardUserDefaults] arrayForKey:@"smu_r5_unlocked"] ?: @[]) mutableCopy];
+                  BOOL had = hero && [ul containsObject:hero];   // собран только если мы сами его собрали (1000 фрагментов / RankUp)
+                  NSInteger cardsOut = hero ? tot / need : 0;      // каждые 1000 фрагментов = 1 карта, независимо от того, собран ли герой
+                  BOOL now = !had && cardsOut > 0;                 // первая карта делает героя собранным
+                  tot -= cardsOut * need;
+                  NSInteger cardsAdd = had ? cardsOut : MAX(cardsOut - 1, 0);   // у уже собранного все карты идут в «cards»
                   BOOL unl = had || now;
+                  gR5CardsAdd = cardsAdd;
+                  if (now && ![ul containsObject:hero]) { [ul addObject:hero]; [[NSUserDefaults standardUserDefaults] setObject:ul forKey:@"smu_r5_unlocked"]; }
                   if (hero) {
                       NSString *ge = SMUGrantCostumeInGame(hero, 0); // регистрация в памяти игры (через 3 сек); может переписать строку профиля
                       if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge);
                       SMUR5Register(hero, tot, unl);              // итоговая строка профиля — после выдачи
                       SMUR5MemSet(hero, unl ? 1 : 0, unl ? (float)[SMURanksTable(SMURarityIndex(hero))[@"RankPower"][0] doubleValue] : 0.0f);
-                      SMUR5Animate(hero, [amt integerValue], now ? need : tot);
-                      if (now) SMULog(@"   -> портал: фрагменты %@ -> герой %@ разблокирован (списано %ld)", item, hero, (long)need);
+                      SMUR5Animate(hero, [amt integerValue], cardsOut > 0 ? need : tot);
+                      if (cardsOut > 0) SMULog(@"   -> портал: фрагменты %@ -> карт %ld (%@), списано %ld, остаток %ld", item, (long)cardsOut, now ? @"герой собран" : @"+карты героя", (long)(cardsOut * need), (long)tot);
                   } }
                 SMULog(@"   -> портал: фрагменты %@ = %ld", item, (long)tot);
                 { NSString *hl = hero ? [[SMUProfile shared] costumeLineForId:hero] : nil;
