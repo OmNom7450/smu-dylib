@@ -1037,6 +1037,7 @@ static void SMUPokeConsume(NSString *pn) {   // после открытия ва
 }
 
 // Однократно после загрузки: находим запись Mystery и определения Uncommon/Rare/Epic в куче (по vtable любого портала), подготавливаем их.
+static void SMUR5InitAll(void);
 static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     static BOOL done = NO; if (done) return;
     uintptr_t b = 0, e = 0;
@@ -1135,6 +1136,7 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
       });
     }
     SMULog(@"   -> портал-ваучер: готово (Mystery H=0x%lx, найдено определений: %@)", (unsigned long)mysH, [found allKeys]); SMULogFlush();
+    for (NSNumber *dl in @[@6.0, @12.0, @25.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5InitAll(); });
     SMUPokeApply();
 }
 
@@ -1784,11 +1786,25 @@ static BOOL SMUR5ApplyMem(NSString *name, int32_t rank, float mult, BOOL initR) 
         // "ID:cards:rank:ts:power:ФРАГМЕНТЫ,seed,stamina" из ответа портала, и при изменении запускает анимацию прогресса карточки
         // (0x1007926c8 -> PlayCardProgressAnimation). Поэтому заранее его НЕ трогаем — только задаём, если он так и остался -1.
         { int32_t cur = 0; SMURead(target + 0x10, &cur, 4);
-          if (initR && cur == -1) { int32_t v = 1000 - (int32_t)SMUR5Pieces(name); *(int32_t *)(target + 0x10) = v;
+          if ((initR || cur < 0) && cur == -1) { int32_t v = 1000 - (int32_t)SMUR5Pieces(name); *(int32_t *)(target + 0x10) = v;
               SMULog(@"   -> R5: %@ [+0x10] -1 -> %d (фрагментов %ld)", name, v, (long)SMUR5Pieces(name)); }
           else SMULog(@"   -> R5: %@ [+0x10] = %d (не трогаю)", name, cur); }
         SMULogFlush();
     return YES;
+}
+// Фрагменты всегда начинаются с 0 (а не с -1 «не задано»): у каждого героя _R5 в памяти [+0x10] = 1000 - фрагменты из профиля.
+static void SMUR5InitAll(void) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+    uintptr_t mgr = (uintptr_t)getMgr(), b = 0, e = 0; int n = 0;
+    if (!mgr || !SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b) return;
+    for (uintptr_t it = b; it < e; it += 16) { uintptr_t o = 0, df = 0;
+        if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
+        NSString *nm = SMUReadStdString(df + 8);
+        if (![nm hasSuffix:@"_R5"]) continue;
+        int32_t cur = 0; if (!SMURead(o + 0x10, &cur, 4)) continue;
+        if (cur < 0 || cur > 1000) { *(int32_t *)(o + 0x10) = 1000 - (int32_t)SMUR5Pieces(nm); n++; } }
+    if (n) SMULog(@"   -> R5: фрагменты по умолчанию 0 (было -1) у героев: %d", n);
 }
 // Сразу (анимация карточек портала читает +0x10 в момент показа награды) и ещё раз через 5 с (после регистрации загрузчиком).
 static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
