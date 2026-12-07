@@ -1038,6 +1038,7 @@ static void SMUPokeConsume(NSString *pn) {   // после открытия ва
 
 // Однократно после загрузки: находим запись Mystery и определения Uncommon/Rare/Epic в куче (по vtable любого портала), подготавливаем их.
 static void SMUR5InitAll(void);
+static void SMUR5RestoreAll(void);
 static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     static BOOL done = NO; if (done) return;
     uintptr_t b = 0, e = 0;
@@ -1669,6 +1670,7 @@ static NSString *SMUGrantCostumeNow(NSString *name, NSInteger amount, BOOL allow
     void (^go)(void) = ^{ load(mgr, swp); };
     if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
     SMULog(@"   -> портал: костюма %@ не было, добавлен (карты %ld, ранг 1, x%.1f)", name, (long)amount, newMult);
+    for (NSNumber *dl in @[@0.2, @1.5, @4.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5RestoreAll(); }); // загрузчик перечитывает всех — возвращаем состояние _R5
     // карты выдаём отдельно, после регистрации (в строке для нового паука 0 карт — как в сохранении игры)
     { uintptr_t b2 = 0, e2 = 0; SMURead(mgr + 0x38, &b2, 8); SMURead(mgr + 0x40, &e2, 8);
       for (uintptr_t it = b2; it && it < e2; it += 16) { uintptr_t o = 0, df = 0;
@@ -1808,6 +1810,25 @@ static void SMUR5InitAll(void) {
         int32_t want = 1000 - (int32_t)SMUR5Pieces(nm);
         if (cur != want) { *(int32_t *)(o + 0x10) = want; n++; } }
     if (n) SMULog(@"   -> R5: счётчик фрагментов синхронизирован с профилем у героев: %d", n);
+}
+// После вызова загрузчика костюмов (он перечитывает всех героев) возвращаем каждому _R5 состояние из профиля:
+// ранг/множитель по списку собранных (smu_r5_unlocked), карты из профиля, счётчик фрагментов 1000 - фрагменты.
+static void SMUR5RestoreAll(void) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+    uintptr_t mgr = (uintptr_t)getMgr(), b = 0, e = 0; int n = 0;
+    if (!mgr || !SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b) return;
+    NSArray *ul = [[NSUserDefaults standardUserDefaults] arrayForKey:@"smu_r5_unlocked"] ?: @[];
+    for (uintptr_t it = b; it < e; it += 16) { uintptr_t o = 0, df = 0;
+        if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
+        NSString *nm = SMUReadStdString(df + 8);
+        if (![nm hasSuffix:@"_R5"]) continue;
+        BOOL unl = [ul containsObject:nm];
+        int32_t rk = unl ? 1 : 0; float mu = unl ? [SMURanksTable(SMURarityIndex(nm))[@"RankPower"][0] floatValue] : 0.0f;
+        NSArray *cp = [[[SMUProfile shared] costumeLineForId:nm] componentsSeparatedByString:@":"];
+        int32_t cards = cp.count > 1 ? (int32_t)[cp[1] integerValue] : 0, want = 1000 - (int32_t)SMUR5Pieces(nm);
+        *(int32_t *)(o + 0x14) = cards; *(int32_t *)(o + 0x18) = rk; *(float *)(o + 0x28) = mu; *(int32_t *)(o + 0x10) = want; n++; }
+    SMULog(@"   -> R5: после загрузчика состояние восстановлено у героев: %d", n); SMULogFlush();
 }
 // Сразу (анимация карточек портала читает +0x10 в момент показа награды) и ещё раз через 5 с (после регистрации загрузчиком).
 static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
