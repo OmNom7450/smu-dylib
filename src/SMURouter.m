@@ -1832,15 +1832,28 @@ static void SMUMakeStd(uint8_t *dst, NSString *str) {
 }
 // Анимация прогресса карточки: напрямую то, что делает игра при получении фрагментов — ShowCardProgress(имя, выпало, стало_всего)
 // (0x1007926c8) ставит событие POPUP_CARD_PROGRESS; попап сам задаёт PiecesAmount/PiecesCurrent/PiecesMax и запускает Init/PlayCardProgressAnimation.
-static void SMUR5Animate(NSString *name, NSInteger amount, NSInteger total) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-        uint8_t *nm = (uint8_t *)calloc(1, 24); SMUMakeStd(nm, name);
-        void (*show)(void *, int, int) = (void (*)(void *, int, int))(0x1007926c8 + slide);
-        show(nm, (int)amount, (int)MIN(total, (NSInteger)1000));
-        SMULog(@"   -> R5: анимация прогресса %@: выпало %ld, стало %ld/1000", name, (long)amount, (long)MIN(total, (NSInteger)1000));
-        SMULogFlush();
-    });
+static void SMUR5Animate(NSString *name, NSInteger oldPieces, NSInteger amount) {
+    // Этапами по 1000: PiecesCount (было) + выпавшее до 1000/1000 -> анимация -> (карта/разблокировка) -> счётчик 0 -> остаток следующим этапом.
+    NSMutableArray *steps = [NSMutableArray array];
+    NSInteger cur = MAX(oldPieces, 0), rem = MAX(amount, 0);
+    while (rem > 0 && steps.count < 12) {
+        NSInteger take = MIN(rem, 1000 - cur);
+        if (take <= 0) { cur = 0; continue; }
+        cur += take; rem -= take;
+        [steps addObject:@[@(take), @(cur)]];
+        if (cur >= 1000) cur = 0;   // собрана карта — счётчик сбрасывается
+    }
+    for (NSUInteger k = 0; k < steps.count; k++) {
+        NSInteger take = [steps[k][0] integerValue], tot = [steps[k][1] integerValue];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((1.2 + 4.5 * k) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+            uint8_t *nm = (uint8_t *)calloc(1, 24); SMUMakeStd(nm, name);
+            void (*show)(void *, int, int) = (void (*)(void *, int, int))(0x1007926c8 + slide);
+            show(nm, (int)take, (int)tot);
+            SMULog(@"   -> R5: анимация прогресса %@ (этап %lu): выпало %ld, стало %ld/1000%@", name, (unsigned long)k + 1, (long)take, (long)tot, tot >= 1000 ? @" — карта/разблокировка" : @"");
+            SMULogFlush();
+        });
+    }
 }
 static id gdvForPieces(void) {
     static id g = nil; if (!g) { NSData *dd = SMULoadResource(@"GameData.json"); g = dd ? [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil] : @0; }
@@ -2442,7 +2455,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                       if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge);
                       SMUR5Register(hero, tot, unl);              // итоговая строка профиля — после выдачи
                       SMUR5MemSet(hero, unl ? 1 : 0, unl ? (float)[SMURanksTable(SMURarityIndex(hero))[@"RankPower"][0] doubleValue] : 0.0f);
-                      SMUR5Animate(hero, [amt integerValue], cardsOut > 0 ? need : tot);
+                      SMUR5Animate(hero, oldPc, [amt integerValue]);
                       if (cardsOut > 0) SMULog(@"   -> портал: фрагменты %@ -> карт %ld (%@), списано %ld, остаток %ld", item, (long)cardsOut, now ? @"герой собран" : @"+карты героя", (long)(cardsOut * need), (long)tot);
                   } }
                 SMULog(@"   -> портал: фрагменты %@ = %ld", item, (long)tot);
