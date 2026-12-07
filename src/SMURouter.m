@@ -1813,6 +1813,10 @@ static void SMUR5InitAll(void) {
 }
 // После вызова загрузчика костюмов (он перечитывает всех героев) возвращаем каждому _R5 состояние из профиля:
 // ранг/множитель по списку собранных (smu_r5_unlocked), карты из профиля, счётчик фрагментов 1000 - фрагменты.
+static BOOL SMUR5IsCollected(NSString *sid) { // собран = в профиле строка с рангом >= 1 (список в NSUserDefaults мог остаться от старого профиля)
+    NSArray *q = [[[SMUProfile shared] costumeLineForId:sid] componentsSeparatedByString:@":"];
+    return q.count > 2 && [q[2] integerValue] >= 1;
+}
 static void SMUR5RestoreAll(void) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
@@ -1823,7 +1827,7 @@ static void SMUR5RestoreAll(void) {
         if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
         NSString *nm = SMUReadStdString(df + 8);
         if (![nm hasSuffix:@"_R5"]) continue;
-        BOOL unl = [ul containsObject:nm];
+        BOOL unl = SMUR5IsCollected(nm); (void)ul;
         int32_t rk = unl ? 1 : 0; float mu = unl ? [SMURanksTable(SMURarityIndex(nm))[@"RankPower"][0] floatValue] : 0.0f;
         NSArray *cp = [[[SMUProfile shared] costumeLineForId:nm] componentsSeparatedByString:@":"];
         int32_t cards = cp.count > 1 ? (int32_t)[cp[1] integerValue] : 0, want = 1000 - (int32_t)SMUR5Pieces(nm);
@@ -2463,7 +2467,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                   NSArray *pp0 = [pl0 componentsSeparatedByString:@":"];
                   (void)pp0;
                   NSMutableArray *ul = [([[NSUserDefaults standardUserDefaults] arrayForKey:@"smu_r5_unlocked"] ?: @[]) mutableCopy];
-                  BOOL had = hero && [ul containsObject:hero];   // собран только если мы сами его собрали (1000 фрагментов / RankUp)
+                  BOOL had = hero && SMUR5IsCollected(hero);   // собран только если мы сами его собрали (1000 фрагментов / RankUp)
                   NSInteger cardsOut = hero ? tot / need : 0;      // каждые 1000 фрагментов = 1 карта, независимо от того, собран ли герой
                   BOOL now = !had && cardsOut > 0;                 // первая карта делает героя собранным
                   tot -= cardsOut * need;
