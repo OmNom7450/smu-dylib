@@ -1848,7 +1848,8 @@ static void SMUR5LoadInGame(NSString *name, BOOL collected) {
         if ([n isEqualToString:name]) { SMULog(@"   -> R5: %@ уже в памяти игры — обновляю состояние", name); dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5RestoreAll(); }); return; }
         int32_t cards = 0, rank = 0; float mult = 0;
         SMURead(o + 0x14, &cards, 4); SMURead(o + 0x18, &rank, 4); SMURead(o + 0x28, &mult, 4);
-        [all appendFormat:@"%@:%d:%d:%ld:%.6f,", n, cards, rank, (long)time(NULL), mult]; }
+        // у _R5 время всегда 0 (как в сохранении), иначе игра считает героя открытым
+        [all appendFormat:@"%@:%d:%d:%ld:%.6f,", n, cards, rank, [n hasSuffix:@"_R5"] ? 0L : (long)time(NULL), mult]; }
     if (!all.length) return;
     if (SMUCostumeDefExists(name, slide) == 0) { SMULog(@"   -> R5: в базе игры нет определения %@", name); return; }
     float pw = collected ? [SMURanksTable(SMURarityIndex(name))[@"RankPower"][0] floatValue] : 0.0f;
@@ -1886,7 +1887,17 @@ static void SMUMakeStd(uint8_t *dst, NSString *str) {
 }
 // Анимация прогресса карточки: напрямую то, что делает игра при получении фрагментов — ShowCardProgress(имя, выпало, стало_всего)
 // (0x1007926c8) ставит событие POPUP_CARD_PROGRESS; попап сам задаёт PiecesAmount/PiecesCurrent/PiecesMax и запускает Init/PlayCardProgressAnimation.
-static void SMUR5Animate(NSString *name, NSInteger oldPieces, NSInteger amount) {
+static BOOL SMUR5InMemory(NSString *name) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+    uintptr_t mgr = (uintptr_t)getMgr(), b = 0, e = 0;
+    if (!mgr || !SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b) return NO;
+    for (uintptr_t it = b; it < e; it += 16) { uintptr_t o = 0, df = 0;
+        if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
+        if ([SMUReadStdString(df + 8) isEqualToString:name]) return YES; }
+    return NO;
+}
+static void SMUR5Animate(NSString *name, NSInteger oldPieces, NSInteger amount, double base) {
     // Этапами по 1000: PiecesCount (было) + выпавшее до 1000/1000 -> анимация -> (карта/разблокировка) -> счётчик 0 -> остаток следующим этапом.
     NSMutableArray *steps = [NSMutableArray array];
     NSInteger cur = MAX(oldPieces, 0), rem = MAX(amount, 0);
@@ -1899,7 +1910,7 @@ static void SMUR5Animate(NSString *name, NSInteger oldPieces, NSInteger amount) 
     }
     for (NSUInteger k = 0; k < steps.count; k++) {
         NSInteger take = [steps[k][0] integerValue], tot = [steps[k][1] integerValue];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((1.2 + 4.5 * k) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((base + 4.5 * k) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             intptr_t slide = _dyld_get_image_vmaddr_slide(0);
             uint8_t *nm = (uint8_t *)calloc(1, 24); SMUMakeStd(nm, name);
             void (*show)(void *, int, int) = (void (*)(void *, int, int))(0x1007926c8 + slide);
@@ -2513,12 +2524,13 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                       if (![[SMUProfile shared] costumeLineForId:hero]) { [[SMUProfile shared] setCostumeLine:[NSString stringWithFormat:@"%@:0:0:0:0.000000:0,%u,20", hero, 1000000 + arc4random_uniform(9000000)] forId:hero]; }
                       // Только что собранный герой (первая карта) регистрируется в игре, чтобы появиться в «Моей команде» сразу;
                       // герои в карточном прогрессе (не собраны) в память не попадают. Строка профиля — после выдачи.
-                      if (now) { NSString *ge = SMUGrantCostumeInGame(hero, 0); if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge); }
                       // Собранный герой (ранг 1) — ещё и в память игры, чтобы он сразу появился в «Моей команде».
                       // Герой в прогрессе (ранг 0) остаётся ТОЛЬКО в сохранении: загрузчик делал бы его открытым.
                       SMUR5Register(hero, tot, unl);              // строка профиля
                       SMUR5LoadInGame(hero, unl);                 // и в «Мою команду»: прогресс — ранг 0, собран — ранг 1
-                      SMUR5Animate(hero, oldPc, [amt integerValue]);
+                      // Попап прогресса пишет счётчик в объект героя из памяти: если героя ещё нет, анимацию запускаем после регистрации (загрузчик через 3 с),
+                      // иначе счётчик попадёт в чужой объект. Поэтому: герой уже в памяти — 1.2 с, новый — 5.5 с.
+                      SMUR5Animate(hero, oldPc, [amt integerValue], SMUR5InMemory(hero) ? 1.2 : 5.5);
                       if (cardsOut > 0) SMULog(@"   -> портал: фрагменты %@ -> карт %ld (%@), списано %ld, остаток %ld", item, (long)cardsOut, now ? @"герой собран" : @"+карты героя", (long)(cardsOut * need), (long)tot);
                   } }
                 SMULog(@"   -> портал: фрагменты %@ = %ld", item, (long)tot);
