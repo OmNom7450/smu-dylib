@@ -1834,6 +1834,35 @@ static void SMUR5RestoreAll(void) {
         *(int32_t *)(o + 0x14) = cards; *(int32_t *)(o + 0x18) = rk; *(float *)(o + 0x28) = mu; *(int32_t *)(o + 0x10) = want; n++; }
     SMULog(@"   -> R5: после загрузчика состояние восстановлено у героев: %d", n); SMULogFlush();
 }
+// Регистрация героя _R5 в памяти игры СВОИМ вызовом загрузчика (SMUGrantCostumeNow не используется): герой в прогрессе — строка
+// "ID:0:0:0:0.000000" (ранг 0, сила 0), собранный — "ID:0:1:0:19.000000". Остальные герои передаются как есть из памяти.
+static void SMUR5LoadInGame(NSString *name, BOOL collected) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+    uintptr_t mgr = (uintptr_t)getMgr(), b = 0, e = 0;
+    if (!mgr || !SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b || (e - b) / 16 > 5000) { SMULog(@"   -> R5: загрузчик: список героев не читается (%@)", name); return; }
+    NSMutableString *all = [NSMutableString string];
+    for (uintptr_t it = b; it < e; it += 16) { uintptr_t o = 0, df = 0;
+        if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
+        NSString *n = SMUReadStdString(df + 8); if (!n) continue;
+        if ([n isEqualToString:name]) { SMULog(@"   -> R5: %@ уже в памяти игры — обновляю состояние", name); dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5RestoreAll(); }); return; }
+        int32_t cards = 0, rank = 0; float mult = 0;
+        SMURead(o + 0x14, &cards, 4); SMURead(o + 0x18, &rank, 4); SMURead(o + 0x28, &mult, 4);
+        [all appendFormat:@"%@:%d:%d:%ld:%.6f,", n, cards, rank, (long)time(NULL), mult]; }
+    if (!all.length) return;
+    if (SMUCostumeDefExists(name, slide) == 0) { SMULog(@"   -> R5: в базе игры нет определения %@", name); return; }
+    float pw = collected ? [SMURanksTable(SMURarityIndex(name))[@"RankPower"][0] floatValue] : 0.0f;
+    [all appendFormat:@"%@:0:%d:0:%.6f", name, collected ? 1 : 0, pw];
+    NSData *d = [all dataUsingEncoding:NSUTF8StringEncoding];
+    char *mem = malloc(d.length + 1); memcpy(mem, d.bytes, d.length); mem[d.length] = 0;
+    uint64_t *sw = (uint64_t *)calloc(3, 8); sw[0] = (uint64_t)(uintptr_t)mem; sw[1] = d.length; sw[2] = (uint64_t)(d.length + 1) | (1ULL << 63);
+    void (*load)(uintptr_t, void *) = (void (*)(uintptr_t, void *))(0x1006dc588 + slide);
+    SMULog(@"   -> R5: регистрирую %@ в игре (%@)", name, collected ? @"собран" : @"в прогрессе"); SMULogFlush();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        load(mgr, sw); SMULog(@"   -> R5: %@ зарегистрирован в игре", name); SMULogFlush();
+        for (NSNumber *dl in @[@0.2, @1.5, @4.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5RestoreAll(); });
+    });
+}
 // Сразу (анимация карточек портала читает +0x10 в момент показа награды) и ещё раз через 5 с (после регистрации загрузчиком).
 static void SMUR5MemSet(NSString *name, int32_t rank, float mult) {
     SMUR5ApplyMem(name, rank, mult, NO);
@@ -2485,9 +2514,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                       if (now) { NSString *ge = SMUGrantCostumeInGame(hero, 0); if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge); }
                       // Собранный герой (ранг 1) — ещё и в память игры, чтобы он сразу появился в «Моей команде».
                       // Герой в прогрессе (ранг 0) остаётся ТОЛЬКО в сохранении: загрузчик делал бы его открытым.
-                      if (unl) { NSString *ge = SMUGrantCostumeInGame(hero, 0); if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge); }
-                      SMUR5Register(hero, tot, unl);              // итоговая строка профиля — после выдачи
-                      if (unl) SMUR5MemSet(hero, 1, (float)[SMURanksTable(SMURarityIndex(hero))[@"RankPower"][0] doubleValue]);
+                      SMUR5Register(hero, tot, unl);              // строка профиля
+                      SMUR5LoadInGame(hero, unl);                 // и в «Мою команду»: прогресс — ранг 0, собран — ранг 1
                       SMUR5Animate(hero, oldPc, [amt integerValue]);
                       if (cardsOut > 0) SMULog(@"   -> портал: фрагменты %@ -> карт %ld (%@), списано %ld, остаток %ld", item, (long)cardsOut, now ? @"герой собран" : @"+карты героя", (long)(cardsOut * need), (long)tot);
                   } }
