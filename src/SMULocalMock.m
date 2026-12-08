@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r49 (R5: загрузчик только с новым героем) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r50 (R5: весь список + без лишних анимаций) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();
