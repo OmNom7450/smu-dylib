@@ -2480,7 +2480,14 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                       // Герой _R5 пишется ТОЛЬКО в сохранение (профиль + ответ портала). В память игры (загрузчик костюмов) не добавляем —
                       // игра прочитает его из сохранения сама (при следующем входе).
                       if (![[SMUProfile shared] costumeLineForId:hero]) { [[SMUProfile shared] setCostumeLine:[NSString stringWithFormat:@"%@:0:0:0:0.000000:0,%u,20", hero, 1000000 + arc4random_uniform(9000000)] forId:hero]; }
-                      SMUR5Register(hero, tot, unl);
+                      // Только что собранный герой (первая карта) регистрируется в игре, чтобы появиться в «Моей команде» сразу;
+                      // герои в карточном прогрессе (не собраны) в память не попадают. Строка профиля — после выдачи.
+                      if (now) { NSString *ge = SMUGrantCostumeInGame(hero, 0); if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge); }
+                      // Собранный герой (ранг 1) — ещё и в память игры, чтобы он сразу появился в «Моей команде».
+                      // Герой в прогрессе (ранг 0) остаётся ТОЛЬКО в сохранении: загрузчик делал бы его открытым.
+                      if (unl) { NSString *ge = SMUGrantCostumeInGame(hero, 0); if (ge) SMULog(@"   -> R5: регистрация в игре: %@", ge); }
+                      SMUR5Register(hero, tot, unl);              // итоговая строка профиля — после выдачи
+                      if (unl) SMUR5MemSet(hero, 1, (float)[SMURanksTable(SMURarityIndex(hero))[@"RankPower"][0] doubleValue]);
                       SMUR5Animate(hero, oldPc, [amt integerValue]);
                       if (cardsOut > 0) SMULog(@"   -> портал: фрагменты %@ -> карт %ld (%@), списано %ld, остаток %ld", item, (long)cardsOut, now ? @"герой собран" : @"+карты героя", (long)(cardsOut * need), (long)tot);
                   } }
