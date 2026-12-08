@@ -1874,8 +1874,9 @@ static void SMUR5Animate(NSString *name, NSInteger oldPieces, NSInteger amount) 
             intptr_t slide = _dyld_get_image_vmaddr_slide(0);
             uint8_t *nm = (uint8_t *)calloc(1, 24); SMUMakeStd(nm, name);
             void (*show)(void *, int, int) = (void (*)(void *, int, int))(0x1007926c8 + slide);
-            show(nm, (int)take, (int)tot);
-            SMULog(@"   -> R5: анимация прогресса %@ (этап %lu): выпало %ld, стало %ld/1000%@", name, (unsigned long)k + 1, (long)take, (long)tot, tot >= 1000 ? @" — карта/разблокировка" : @"");
+            // Игра показывает «было» = 1000 - арг3 - выпало, значит арг3 = сколько ещё НЕ хватает до 1000 (а не накопленное): тогда полоска стартует ровно с (tot - take).
+            show(nm, (int)take, (int)(1000 - tot));
+            SMULog(@"   -> R5: анимация прогресса %@ (этап %lu): выпало %ld, стало %ld/1000 (старт %ld)%@", name, (unsigned long)k + 1, (long)take, (long)tot, (long)(tot - take), tot >= 1000 ? @" — карта/разблокировка" : @"");
             SMULogFlush();
         });
     }
