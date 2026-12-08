@@ -1762,7 +1762,7 @@ static void SMUR5Register(NSString *sid, NSInteger pieces, BOOL unlock) {
     p[5] = [NSString stringWithFormat:@"%ld,%@,%@", (long)pieces, seed, st];
     if (unlock) {
         double rp = [SMURanksTable(SMURarityIndex(sid))[@"RankPower"][0] doubleValue];
-        p[2] = @"1"; p[4] = [NSString stringWithFormat:@"%.6f", rp];
+        p[2] = @"1"; p[3] = @"0"; p[4] = [NSString stringWithFormat:@"%.6f", rp];
     } else { p[2] = @"0"; p[3] = @"0"; p[4] = @"0.000000"; }   // не собран: ранг 0 (выдача могла записать ранг 1)
     // Собранный герой без остатка хранится 5-секционно, как у остальных: "ID:0:1:0:19.000000,seed,20" (6-я секция — только пока фрагменты > 0).
     if ([p[2] integerValue] >= 1 && pieces <= 0) { p[4] = [NSString stringWithFormat:@"%@,%@,%@", p[4], seed, st]; [p removeLastObject]; }
