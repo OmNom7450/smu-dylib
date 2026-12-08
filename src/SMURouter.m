@@ -1137,7 +1137,7 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
       });
     }
     SMULog(@"   -> портал-ваучер: готово (Mystery H=0x%lx, найдено определений: %@)", (unsigned long)mysH, [found allKeys]); SMULogFlush();
-    for (NSNumber *dl in @[@6.0, @12.0, @25.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5InitAll(); });
+    for (NSNumber *dl in @[@6.0, @12.0, @25.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5InitAll(); SMUR5RestoreAll(); });
     SMUPokeApply();
 }
 
@@ -1790,7 +1790,7 @@ static BOOL SMUR5ApplyMem(NSString *name, int32_t rank, float mult, BOOL initR) 
         // "ID:cards:rank:ts:power:ФРАГМЕНТЫ,seed,stamina" из ответа портала, и при изменении запускает анимацию прогресса карточки
         // (0x1007926c8 -> PlayCardProgressAnimation). Поэтому заранее его НЕ трогаем — только задаём, если он так и остался -1.
         { int32_t cur = 0; SMURead(target + 0x10, &cur, 4);
-          if ((initR || cur < 0) && cur == -1) { int32_t v = 1000 - (int32_t)SMUR5Pieces(name); *(int32_t *)(target + 0x10) = v;
+          if ((initR || cur < 0) && cur == -1) { int32_t v = (int32_t)SMUR5Pieces(name); *(int32_t *)(target + 0x10) = v;
               SMULog(@"   -> R5: %@ [+0x10] -1 -> %d (фрагментов %ld)", name, v, (long)SMUR5Pieces(name)); }
           else SMULog(@"   -> R5: %@ [+0x10] = %d (не трогаю)", name, cur); }
         SMULogFlush();
@@ -1807,7 +1807,7 @@ static void SMUR5InitAll(void) {
         NSString *nm = SMUReadStdString(df + 8);
         if (![nm hasSuffix:@"_R5"]) continue;
         int32_t cur = 0; if (!SMURead(o + 0x10, &cur, 4)) continue;
-        int32_t want = 1000 - (int32_t)SMUR5Pieces(nm);
+        int32_t want = (int32_t)SMUR5Pieces(nm);
         if (cur != want) { *(int32_t *)(o + 0x10) = want; n++; } }
     if (n) SMULog(@"   -> R5: счётчик фрагментов синхронизирован с профилем у героев: %d", n);
 }
@@ -1830,7 +1830,7 @@ static void SMUR5RestoreAll(void) {
         BOOL unl = SMUR5IsCollected(nm); (void)ul;
         int32_t rk = unl ? 1 : 0; float mu = unl ? [SMURanksTable(SMURarityIndex(nm))[@"RankPower"][0] floatValue] : 0.0f;
         NSArray *cp = [[[SMUProfile shared] costumeLineForId:nm] componentsSeparatedByString:@":"];
-        int32_t cards = cp.count > 1 ? (int32_t)[cp[1] integerValue] : 0, want = 1000 - (int32_t)SMUR5Pieces(nm);
+        int32_t cards = cp.count > 1 ? (int32_t)[cp[1] integerValue] : 0, want = (int32_t)SMUR5Pieces(nm);
         *(int32_t *)(o + 0x14) = cards; *(int32_t *)(o + 0x18) = rk; *(float *)(o + 0x28) = mu; *(int32_t *)(o + 0x10) = want; n++; }
     SMULog(@"   -> R5: после загрузчика состояние восстановлено у героев: %d", n); SMULogFlush();
 }
@@ -1909,6 +1909,8 @@ static void SMUR5Animate(NSString *name, NSInteger oldPieces, NSInteger amount) 
             SMULogFlush();
         });
     }
+    // После последнего этапа анимации (она сама пишет [+0x10] героя) — «Моя команда»: PiecesCount = Piece_*_R5 из профиля.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((1.2 + 4.5 * steps.count + 1.0) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5RestoreAll(); });
 }
 static id gdvForPieces(void) {
     static id g = nil; if (!g) { NSData *dd = SMULoadResource(@"GameData.json"); g = dd ? [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil] : @0; }
