@@ -1860,7 +1860,15 @@ static void SMUR5LoadInGame(NSString *name, BOOL collected) {
     void (*load)(uintptr_t, void *) = (void (*)(uintptr_t, void *))(0x1006dc588 + slide);
     SMULog(@"   -> R5: регистрирую %@ в игре (%@)", name, collected ? @"собран" : @"в прогрессе"); SMULogFlush();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        load(mgr, sw); SMULog(@"   -> R5: %@ зарегистрирован в игре", name); SMULogFlush();
+        // Загрузчик перечитывает ВСЕХ героев; у уже загруженных _R5 в строке нет счётчика фрагментов, и игра «доначисляет» им недостающее
+        // до 1000 анимацией (у Чёрной кошки 300 -> «+700»). Чтобы разницы не было, на время вызова ставим им «собрано = 1000», потом возвращаем.
+        { uintptr_t b2 = 0, e2 = 0; SMURead(mgr + 0x38, &b2, 8); SMURead(mgr + 0x40, &e2, 8); int pre = 0;
+          for (uintptr_t it = b2; b2 && e2 >= b2 && it < e2; it += 16) { uintptr_t o = 0, df = 0;
+            if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
+            NSString *n = SMUReadStdString(df + 8); if (![n hasSuffix:@"_R5"]) continue;
+            *(int32_t *)(o + 0x10) = 1000; pre++; }
+          SMULog(@"   -> R5: перед загрузчиком счётчик у %d героев временно 1000/1000", pre); }
+        load(mgr, sw); SMULog(@"   -> R5: %@ зарегистрирован в игре", name); SMUR5RestoreAll(); SMULogFlush();
         for (NSNumber *dl in @[@0.2, @1.5, @4.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5RestoreAll(); });
     });
 }
