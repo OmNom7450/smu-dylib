@@ -1841,7 +1841,7 @@ static void SMUR5LoadInGame(NSString *name, BOOL collected) {
     void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
     uintptr_t mgr = (uintptr_t)getMgr(), b = 0, e = 0;
     if (!mgr || !SMURead(mgr + 0x38, &b, 8) || !SMURead(mgr + 0x40, &e, 8) || !b || e < b || (e - b) / 16 > 5000) { SMULog(@"   -> R5: загрузчик: список героев не читается (%@)", name); return; }
-    NSMutableString *all = [NSMutableString string];
+    NSMutableString *all = [NSMutableString string]; int have = 0;
     for (uintptr_t it = b; it < e; it += 16) { uintptr_t o = 0, df = 0;
         if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
         NSString *n = SMUReadStdString(df + 8); if (!n) continue;
@@ -1849,8 +1849,10 @@ static void SMUR5LoadInGame(NSString *name, BOOL collected) {
         int32_t cards = 0, rank = 0; float mult = 0;
         SMURead(o + 0x14, &cards, 4); SMURead(o + 0x18, &rank, 4); SMURead(o + 0x28, &mult, 4);
         // у _R5 время всегда 0 (как в сохранении), иначе игра считает героя открытым
-        [all appendFormat:@"%@:%d:%d:%ld:%.6f,", n, cards, rank, [n hasSuffix:@"_R5"] ? 0L : (long)time(NULL), mult]; }
-    if (!all.length) return;
+        (void)cards; (void)rank; (void)mult; have++; }
+    // Загрузчик обрабатывает каждую запись отдельно (находит героя по имени или создаёт). Остальных героев в строку НЕ кладём:
+    // у уже загруженных _R5 в записи нет счётчика фрагментов, и игра показывала им лишнюю анимацию «получено 1000/1000».
+    if (!have) return;
     if (SMUCostumeDefExists(name, slide) == 0) { SMULog(@"   -> R5: в базе игры нет определения %@", name); return; }
     float pw = collected ? [SMURanksTable(SMURarityIndex(name))[@"RankPower"][0] floatValue] : 0.0f;
     [all appendFormat:@"%@:0:%d:0:%.6f", name, collected ? 1 : 0, pw];
@@ -1860,14 +1862,6 @@ static void SMUR5LoadInGame(NSString *name, BOOL collected) {
     void (*load)(uintptr_t, void *) = (void (*)(uintptr_t, void *))(0x1006dc588 + slide);
     SMULog(@"   -> R5: регистрирую %@ в игре (%@)", name, collected ? @"собран" : @"в прогрессе"); SMULogFlush();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        // Загрузчик перечитывает ВСЕХ героев; у уже загруженных _R5 в строке нет счётчика фрагментов, и игра «доначисляет» им недостающее
-        // до 1000 анимацией (у Чёрной кошки 300 -> «+700»). Чтобы разницы не было, на время вызова ставим им «собрано = 1000», потом возвращаем.
-        { uintptr_t b2 = 0, e2 = 0; SMURead(mgr + 0x38, &b2, 8); SMURead(mgr + 0x40, &e2, 8); int pre = 0;
-          for (uintptr_t it = b2; b2 && e2 >= b2 && it < e2; it += 16) { uintptr_t o = 0, df = 0;
-            if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
-            NSString *n = SMUReadStdString(df + 8); if (![n hasSuffix:@"_R5"]) continue;
-            *(int32_t *)(o + 0x10) = 1000; pre++; }
-          SMULog(@"   -> R5: перед загрузчиком счётчик у %d героев временно 1000/1000", pre); }
         load(mgr, sw); SMULog(@"   -> R5: %@ зарегистрирован в игре", name); SMUR5RestoreAll(); SMULogFlush();
         for (NSNumber *dl in @[@0.2, @1.5, @4.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5RestoreAll(); });
     });
