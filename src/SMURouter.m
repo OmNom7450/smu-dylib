@@ -575,6 +575,9 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
             if (pick < 0 && SMULoadPowerSlot() >= 0 && fl[SMULoadPowerSlot()] > 0) pick = SMULoadPowerSlot();
             if (pick < 0 && want > 0) { float best = 1e9f; for (int i = 0; i < 7; i++) if (fl[i] > 0 && fabsf(fl[i] - want) < best) { best = fabsf(fl[i] - want); pick = i; } }
             SMULog(@"   -> сила по рарностям: %.1f %.1f %.1f %.1f %.1f %.1f %.1f (Common из Backup: %.1f) -> слот %d", fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], want, pick);
+            // Слоты идут по редкости, Common — слот 0 (подтверждено: 11.0 в слоте 0, _R5 19.0 в слоте 6). Если по Backup не определился — слот 0.
+            if (pick < 0) { pick = 0; SMULog(@"   -> сила: слот Common по Backup не определён — беру слот 0"); }
+            if (pick < 0) { pick = 0; SMULog(@"   -> сила: слот Common по Backup не определён — беру слот 0 (порядок слотов по редкости подтверждён логом)"); }
             if (pick >= 0) { gPowerAddr = base + 0xd8 + 4 * pick; SMUSavePowerSlot(pick); }
         }
     }
