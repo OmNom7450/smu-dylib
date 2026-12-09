@@ -2769,6 +2769,24 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                      @"Reward": opsRew[oid] ?: @[], @"index": @(-1)};
                 [[NSUserDefaults standardUserDefaults] setObject:st forKey:@"smu_ops_state"]; [[NSUserDefaults standardUserDefaults] synchronize];
                 SMULog(@"   -> portal SpideyOpsStart id=%@: %ld мин, конец через %ld с — записано в _spideyOps", oid, mins, mins * 60);
+                // Клиент после ответа «success» сам таймер не знает: Id он ставит у себя, а timeStart/timeEnd читает только из документа профиля
+                // при следующей загрузке (разбор 0x10038xxx: объект профиля [+0x290]=Id, [+0x2b8]=длительность, [+0x2c0]=timeEnd, [+0x2c8]=timeStart, double).
+                // Поэтому пишем их прямо в профиль в памяти (с логом значений до/после), иначе таймер на экране стоит на заглушке.
+                { long sid2 = [oid integerValue], dur = mins * 60, ns2 = nowS;
+                  for (NSNumber *dl in @[@0.3, @1.5, @5.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    typedef struct { uint64_t a, b, c; } SMUOpsSp;
+                    intptr_t sl = _dyld_get_image_vmaddr_slide(0);
+                    SMUOpsSp (*getSp)(void) = (SMUOpsSp (*)(void))(0x10017d4b0 + sl);
+                    uintptr_t root = (uintptr_t)getSp().a, prof = 0; int32_t idv = 0, durv = 0; double te = 0, ts = 0;
+                    if (!root || !SMURead(root + 0x960, &prof, 8) || !prof) { SMULog(@"   -> SpideyOps: профиль в памяти не найден"); return; }
+                    SMURead(prof + 0x290, &idv, 4); SMURead(prof + 0x2b8, &durv, 4); SMURead(prof + 0x2c0, &te, 8); SMURead(prof + 0x2c8, &ts, 8);
+                    SMULog(@"   -> SpideyOps в памяти ДО (%.1f с): Id=%d длит=%d timeEnd=%.0f timeStart=%.0f (сейчас %ld)", [dl doubleValue], idv, durv, te, ts, (long)time(NULL));
+                    if (idv == (int32_t)sid2 || idv <= 0) {
+                        *(int32_t *)(prof + 0x290) = (int32_t)sid2; *(int32_t *)(prof + 0x2b8) = (int32_t)dur;
+                        *(double *)(prof + 0x2c0) = (double)(ns2 + dur); *(double *)(prof + 0x2c8) = (double)ns2;
+                        SMULog(@"   -> SpideyOps: записано в память профиля: Id=%ld, длит=%ld, timeEnd=%ld, timeStart=%ld", sid2, dur, ns2 + dur, ns2);
+                    } else SMULog(@"   -> SpideyOps: в профиле другая операция (Id=%d) — не трогаю", idv);
+                  }); }
             } else SMULog(@"   -> portal SpideyOpsStart id=%@: длительность неизвестна", oid);
             NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
