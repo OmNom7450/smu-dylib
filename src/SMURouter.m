@@ -1412,6 +1412,8 @@ static void SMUScanTierObjects(void) {
 // Слот Common определяем по значению из Backup; Uncommon — слот 6 (если Common оказался в слоте 0, порядок совпадает с Backup).
 static void SMUAddTeamPower(NSInteger ridx, float delta) {
     SMULoadBackupIfNeeded();
+    { uintptr_t pa = SMUProfileCoinsAddr(); // профиль игры по корню игры [root+0x960]: надёжнее поиска по памяти
+      if (pa) { if (pa != gCoinAddr) SMULog(@"   -> сила: профиль найден по объекту игры (баланс 0x%lx)", (unsigned long)pa); gCoinAddr = pa; } }
     NSDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Profile"] : nil;
     if (!gCoinAddr && bp) {
         int nh = 0; uintptr_t a = SMUFindCoinsByProfileLayout((int32_t)[bp[@"Cash"] integerValue], (int32_t)[bp[@"Coins"] integerValue], (int32_t)[bp[@"Keys"] integerValue], &nh);
