@@ -2801,7 +2801,10 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             static NSDictionary *opsRewards = nil;
             if (!opsRewards) opsRewards = [NSJSONSerialization JSONObjectWithData:[kSMUSpideyOpsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
             NSString *oid = [NSString stringWithFormat:@"%@", preq[@"id"] ?: @""];
-            BOOL failed = preq[@"reward_part"] != nil && [preq[@"reward_part"] doubleValue] > 0;
+            // reward_part игра шлёт при каждом завершении (в логе всегда 0.250) — это не признак провала. Начисляем обещанную награду
+            // операции из GameData (SpideyOps[Id].OpsReward) целиком.
+            BOOL failed = NO;
+            if (preq[@"reward_part"]) SMULog(@"   -> portal SpideyOps id=%@: reward_part=%@ (не влияет, награда по OpsReward полностью)", preq[@"id"] ?: @"", preq[@"reward_part"]);
             BOOL rush = [preq[@"doRush"] integerValue] > 0;
             NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
@@ -2829,6 +2832,18 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 }
                 SMULog(@"   -> portal SpideyOps id=%@ ускорение: -%d ISO-8 (осталось %.0f мин) (%@)", oid, rc, mins, re ?: @"ok");
             }
+            // Операция завершена: сбрасываем её состояние в профиле в памяти (Id, длительность, timeEnd/timeStart, индекс миссии) — иначе игра
+            // считает операцию всё ещё завершённой и шлёт SpideyOps.php повторно. Повторяем после ответа (игра может переписать поля).
+            for (NSNumber *dl in @[@0.2, @1.5, @4.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                typedef struct { uint64_t a, b, c; } SMUOpsSp2;
+                intptr_t sl = _dyld_get_image_vmaddr_slide(0);
+                SMUOpsSp2 (*getSp)(void) = (SMUOpsSp2 (*)(void))(0x10017d4b0 + sl);
+                uintptr_t root = (uintptr_t)getSp().a, prof = 0;
+                if (!root || !SMURead(root + 0x960, &prof, 8) || !prof) return;
+                *(int32_t *)(prof + 0x290) = 0; *(int32_t *)(prof + 0x2b8) = 0; *(double *)(prof + 0x2c0) = 0; *(double *)(prof + 0x2c8) = 0;
+                *(int32_t *)(prof + 0x2d0) = -1; *(int32_t *)(prof + 0x2d4) = -1;
+                SMULog(@"   -> SpideyOps: состояние операции в памяти сброшено (Id=0, индекс -1)"); SMULogFlush();
+            });
             NSMutableDictionary *iv = [NSMutableDictionary dictionary];
             if (failed) {
                 SMULog(@"   -> portal SpideyOps id=%@: ПРОВАЛ — наград нет", oid);
