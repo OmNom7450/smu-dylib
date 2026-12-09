@@ -492,6 +492,7 @@ static void SMUUpdateCurrentLeague(double totalPower) {
 
 // Возвращает nil при успехе; при нехватке ресурсов ставит *refused = YES и возвращает причину; иначе — причину, по которой памяти не касались.
 static NSInteger gRUCoins = -1; static double gRUPower = -1; // итог последнего RankUp для ответа сервера
+static uintptr_t SMUProfileCoinsAddr(void);
 static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     gRUCoins = -1; gRUPower = -1;
     SMULoadBackupIfNeeded();
@@ -564,6 +565,9 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
           [[NSString stringWithFormat:@"%d", liveCoins - needM] writeToFile:[d stringByAppendingPathComponent:@"smu_coins.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil]; } SMULog(@"   -> пузырьки: %d -> %d", liveCoins, liveCoins - needM); }
     // Командная сила = сумма 7 float по рарностям в объекте профиля: base+0xd8 .. base+0xf4 (геттер 0x100386de0 «inventory_power_sum»),
     // где base = адрес баланса - 0x100. Слот обычной редкости определяем по значению из Backup.php (_inventoryPower.Common).
+    // Профиль игры по корню игры [root+0x960]: если баланс другим способом не найден, силу всё равно меняем (адрес баланса после блока силы возвращаем как был).
+    uintptr_t savedCoinAddr = gCoinAddr;
+    if (!gCoinAddr) { uintptr_t pa = SMUProfileCoinsAddr(); if (pa) { gCoinAddr = pa; SMULog(@"   -> сила: профиль найден по объекту игры (баланс 0x%lx)", (unsigned long)pa); } }
     if (!gPowerAddr && gCoinAddr) {
         uintptr_t base = gCoinAddr - 0x100; float fl[7] = {0};
         if (SMURead(base + 0xd8, fl, 28)) {
@@ -604,6 +608,7 @@ static NSString *SMUApplyRankUpInGame(BOOL *refused) {
       NSMutableDictionary *ip = [bp[@"_inventoryPower"] isKindOfClass:[NSMutableDictionary class]] ? bp[@"_inventoryPower"] : nil;
       float np = 0; if (ip && gPowerAddr && SMURead(gPowerAddr, &np, 4)) ip[@"Common"] = @(np);
       SMUSaveBackup(); }
+    if (!savedCoinAddr) gCoinAddr = 0;
     SMULog(@"   -> RankUp в памяти игры: ранг %d->%d, x%.1f->x%.1f, карты %d->%d", rank, nrank, mult, nmult, cards, ncards);
     return nil;
 }
