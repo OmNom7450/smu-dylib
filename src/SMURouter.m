@@ -1432,6 +1432,9 @@ static void SMUAddTeamPower(NSInteger ridx, float delta) {
     if (c < 0 && want > 0) { float best = 1e9f; for (int i = 0; i < 7; i++) if (fl[i] > 0 && fabsf(fl[i] - want) < best) { best = fabsf(fl[i] - want); c = i; } }
     int slot = ridx > 0 ? (c == 0 ? (int)ridx : -1) : c;
     SMULog(@"   -> сила по рарностям: %.1f %.1f %.1f %.1f %.1f %.1f %.1f (Common из Backup %.1f, слот Common %d) -> слот %d", fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], want, c, slot);
+    // Порядок слотов — по редкости (Common, Uncommon, Rare1..Rare5): подтверждён логом (Common 11.0 в слоте 0, _R5 19.0 в слоте 6).
+    // Если слот Common по Backup определить не удалось — берём слот по индексу редкости.
+    if (slot < 0 && ridx >= 0 && ridx < 7) { slot = (int)ridx; SMULog(@"   -> сила: слот по индексу редкости %ld", (long)ridx); }
     if (slot < 0) return;
     *(float *)(base + 0xd8 + 4 * slot) = fl[slot] + delta;
     SMULog(@"   -> командная сила (слот %d): %.1f -> %.1f", slot, fl[slot], fl[slot] + delta);
