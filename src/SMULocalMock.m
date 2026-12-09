@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r51 (R5: +19 к командной силе за первый ранг) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r52 (обычные порталы без анимации R5) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();

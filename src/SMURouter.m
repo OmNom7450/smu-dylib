@@ -1847,6 +1847,20 @@ static double SMUR5AddTeamPower(NSString *sid) {
     SMULog(@"   -> R5: %@ первый ранг: командная сила +%.1f, всего %.1f", sid, add, tot);
     return tot;
 }
+// Обычные награды портала (не фрагменты): загрузчик костюмов перечитывает всех героев, и у _R5 со счётчиком >= 1 игра запускает
+// анимацию карточного прогресса. Обнуляем счётчик у _R5 на время загрузки и возвращаем его из профиля после.
+static void SMUR5QuietDuringLoad(void) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
+    uintptr_t mgr = (uintptr_t)getMgr(), b = 0, e = 0; int n = 0;
+    if (mgr && SMURead(mgr + 0x38, &b, 8) && SMURead(mgr + 0x40, &e, 8) && b && e >= b)
+        for (uintptr_t it = b; it < e; it += 16) { uintptr_t o = 0, df = 0;
+            if (!SMURead(it, &o, 8) || !o || !SMURead(o, &df, 8) || !df) continue;
+            NSString *nm = SMUReadStdString(df + 8); if (![nm hasSuffix:@"_R5"]) continue;
+            *(int32_t *)(o + 0x10) = 0; n++; }
+    if (n) SMULog(@"   -> R5: обычная награда портала — счётчик у %d героев _R5 временно 0 (без анимации прогресса)", n);
+    for (NSNumber *dl in @[@3.4, @4.5, @6.0, @9.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5RestoreAll(); });
+}
 // Регистрация героя _R5 в памяти игры СВОИМ вызовом загрузчика (SMUGrantCostumeNow не используется): герой в прогрессе — строка
 // "ID:0:0:0:0.000000" (ранг 0, сила 0), собранный — "ID:0:1:0:19.000000". Остальные герои передаются как есть из памяти.
 static void SMUR5LoadInGame(NSString *name, BOOL collected) {
@@ -2562,6 +2576,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                   if (hl) rv[@"inventory"] = @{@"Costumes": @{hero: hl}};
                   SMULog(@"   -> R5: ответ портала inventory = %@", rv[@"inventory"]); }
             } else {
+            SMUR5QuietDuringLoad();
             { NSString *ge = SMUGrantCostumeInGame(item, [amt integerValue]); if (ge) SMULog(@"   -> портал: выдача не удалась: %@", ge); }
             }
             if (useVoucher) SMUPortalVoucherAdd(pn, -1);
