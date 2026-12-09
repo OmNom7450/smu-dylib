@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r58 (Spider-Ops: таймер в памяти профиля) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r59 (Spider-Ops: индекс активной миссии) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();

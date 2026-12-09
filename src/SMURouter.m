@@ -2779,12 +2779,14 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                     SMUOpsSp (*getSp)(void) = (SMUOpsSp (*)(void))(0x10017d4b0 + sl);
                     uintptr_t root = (uintptr_t)getSp().a, prof = 0; int32_t idv = 0, durv = 0; double te = 0, ts = 0;
                     if (!root || !SMURead(root + 0x960, &prof, 8) || !prof) { SMULog(@"   -> SpideyOps: профиль в памяти не найден"); return; }
-                    SMURead(prof + 0x290, &idv, 4); SMURead(prof + 0x2b8, &durv, 4); SMURead(prof + 0x2c0, &te, 8); SMURead(prof + 0x2c8, &ts, 8);
+                    SMURead(prof + 0x290, &idv, 4); SMURead(prof + 0x2b8, &durv, 4); SMURead(prof + 0x2c0, &te, 8); SMURead(prof + 0x2c8, &ts, 8); { int32_t am = 0; SMURead(prof + 0x2d4, &am, 4); SMULog(@"   -> SpideyOps: m_ActiveMissionID в памяти = %d", am); }
                     SMULog(@"   -> SpideyOps в памяти ДО (%.1f с): Id=%d длит=%d timeEnd=%.0f timeStart=%.0f (сейчас %ld)", [dl doubleValue], idv, durv, te, ts, (long)time(NULL));
                     if (idv == (int32_t)sid2 || idv <= 0) {
                         *(int32_t *)(prof + 0x290) = (int32_t)sid2; *(int32_t *)(prof + 0x2b8) = (int32_t)dur;
                         *(double *)(prof + 0x2c0) = (double)(ns2 + dur); *(double *)(prof + 0x2c8) = (double)ns2;
-                        SMULog(@"   -> SpideyOps: записано в память профиля: Id=%ld, длит=%ld, timeEnd=%ld, timeStart=%ld", sid2, dur, ns2 + dur, ns2);
+                        // Индекс активной миссии (m_ActiveMissionID меню операций читается из [профиль+0x2d4] = Id/100 - 1, как в разборе документа профиля 0x100384cdc).
+                        *(int32_t *)(prof + 0x2d4) = (int32_t)(sid2 / 100) - 1; *(int32_t *)(prof + 0x2d0) = -1;
+                        SMULog(@"   -> SpideyOps: записано в память профиля: Id=%ld, длит=%ld, timeEnd=%ld, timeStart=%ld, m_ActiveMissionID=%d", sid2, dur, ns2 + dur, ns2, (int)(sid2 / 100) - 1);
                     } else SMULog(@"   -> SpideyOps: в профиле другая операция (Id=%d) — не трогаю", idv);
                   }); }
             } else SMULog(@"   -> portal SpideyOpsStart id=%@: длительность неизвестна", oid);
