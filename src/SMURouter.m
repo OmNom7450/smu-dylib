@@ -1834,6 +1834,19 @@ static void SMUR5RestoreAll(void) {
         *(int32_t *)(o + 0x14) = cards; *(int32_t *)(o + 0x18) = rk; *(float *)(o + 0x28) = mu; *(int32_t *)(o + 0x10) = want; n++; }
     SMULog(@"   -> R5: после загрузчика состояние восстановлено у героев: %d", n); SMULogFlush();
 }
+// Первый ранг Безграничного героя (_R5): командная сила +RankPower[0] (19) — в памяти игры (слот редкости) и в сохранённом Backup.
+static double SMUR5AddTeamPower(NSString *sid) {
+    float add = (float)[SMURanksTable(SMURarityIndex(sid))[@"RankPower"][0] doubleValue]; NSInteger ridx = SMURarityIndex(sid);
+    SMUAddTeamPower(ridx, add);
+    double tot = -1; float fl[7] = {0};
+    if (gCoinAddr && SMURead(gCoinAddr - 0x100 + 0xd8, fl, 28)) { tot = 0; for (int i = 0; i < 7; i++) tot += fl[i]; }
+    NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+    NSMutableDictionary *ip = [bp[@"_inventoryPower"] isKindOfClass:[NSMutableDictionary class]] ? bp[@"_inventoryPower"] : nil;
+    if (ip) { NSString *k = ridx == 0 ? @"Common" : ridx == 1 ? @"Uncommon" : [NSString stringWithFormat:@"Rare%ld", (long)ridx - 1];
+        ip[k] = @([ip[k] doubleValue] + add); SMUSaveBackup(); if (tot < 0) { tot = 0; for (id kk in ip) tot += [ip[kk] doubleValue]; } }
+    SMULog(@"   -> R5: %@ первый ранг: командная сила +%.1f, всего %.1f", sid, add, tot);
+    return tot;
+}
 // Регистрация героя _R5 в памяти игры СВОИМ вызовом загрузчика (SMUGrantCostumeNow не используется): герой в прогрессе — строка
 // "ID:0:0:0:0.000000" (ранг 0, сила 0), собранный — "ID:0:1:0:19.000000". Остальные герои передаются как есть из памяти.
 static void SMUR5LoadInGame(NSString *name, BOOL collected) {
@@ -2284,6 +2297,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                       { NSMutableArray *ul2 = [([[NSUserDefaults standardUserDefaults] arrayForKey:@"smu_r5_unlocked"] ?: @[]) mutableCopy];
                         if (![ul2 containsObject:r5]) { [ul2 addObject:r5]; [[NSUserDefaults standardUserDefaults] setObject:ul2 forKey:@"smu_r5_unlocked"]; } }
                       SMUR5MemSet(r5, 1, (float)[SMURanksTable(SMURarityIndex(r5))[@"RankPower"][0] doubleValue]);
+                      { double tp = SMUR5AddTeamPower(r5); if (tp >= 0) o[@"team_power"] = @(tp); }
                       SMULog(@"   -> RankUp %@ (R5): разблокирован, списано 1000 фрагментов, остаток %ld", r5, (long)(pc - 1000));
                   } else { o[@"error"] = @1; SMULog(@"   -> RankUp %@ (R5): отказ, фрагментов %ld/1000", r5, (long)pc); }
                   if (preq[@"srequestID"]) o[@"srequestID"] = @[preq[@"srequestID"]];
@@ -2536,6 +2550,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                       // Собранный герой (ранг 1) — ещё и в память игры, чтобы он сразу появился в «Моей команде».
                       // Герой в прогрессе (ранг 0) остаётся ТОЛЬКО в сохранении: загрузчик делал бы его открытым.
                       SMUR5Register(hero, tot, unl);              // строка профиля
+                      if (now) SMUR5AddTeamPower(hero);           // первый ранг: +19 к командной силе
                       SMUR5LoadInGame(hero, unl);                 // и в «Мою команду»: прогресс — ранг 0, собран — ранг 1
                       // Попап прогресса пишет счётчик в объект героя из памяти: если героя ещё нет, анимацию запускаем после регистрации (загрузчик через 3 с),
                       // иначе счётчик попадёт в чужой объект. Поэтому: герой уже в памяти — 1.2 с, новый — 5.5 с.
