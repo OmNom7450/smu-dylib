@@ -496,6 +496,8 @@ static uintptr_t SMUProfileCoinsAddr(void);
 static NSString *SMUApplyRankUpInGame(BOOL *refused) {
     gRUCoins = -1; gRUPower = -1;
     SMULoadBackupIfNeeded();
+    { uintptr_t pa = SMUProfileCoinsAddr(); // профиль игры по корню игры [root+0x960]: баланс и сила находятся надёжно
+      if (pa) { if (pa != gCoinAddr) SMULog(@"   -> RankUp: профиль найден по объекту игры (баланс 0x%lx)", (unsigned long)pa); gCoinAddr = pa; } }
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     uintptr_t menu = 0, holder = 0, obj = 0;
     if (!SMURead(0x101bae630 + slide, &menu, 8) || !menu) return @"меню не найдено";
