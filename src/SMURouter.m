@@ -685,6 +685,7 @@ static NSString *SMUChargePortal(NSString *portal) {
 }
 
 // Начисление валюты в память игры (и в копию Backup.php): cash — ISO-8, иначе пузырьки.
+static NSInteger gSMUReviveIdx = 0; static NSTimeInterval gSMUReviveLast = 0;   // сколько раз уже возрождались на этом уровне (индекс в GameData.Revival)
 static NSString *SMUAddCurrency(BOOL cash, int32_t amount) {
     SMULoadBackupIfNeeded();
     NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
@@ -2729,6 +2730,50 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             SMULog(@"   -> portal BuyItems %@: -%d ISO-8 (%d -> %d), штук теперь %ld (%@) inventory=%@", item, price, cash, cash - price, (long)cnt, er ?: @"ok", iv);
             return SMUPortalResponseRaw(rv);
         }
+        if ([lp hasSuffix:@"/validation/revive.php"]) {
+            // Платное возрождение: цена в ISO-8 = GameData.Revival[n], n = номер возрождения на уровне (0 — первое).
+            // Если игра шлёт номер сама — берём его, иначе считаем сами (счётчик сбрасывается при конце уровня или после 15 мин тишины).
+            static const int kRevival[45] = {1,2,3,3,4,5,7,10,13,16,20,25,66,75,84,94,105,116,127,139,152,165,178,192,207,222,237,253,270,287,302,322,341,360,379,399,420,441,462,484,507,530,553,577,602};
+            NSTimeInterval nowT = [[NSDate date] timeIntervalSince1970];
+            if (gSMUReviveLast > 0 && nowT - gSMUReviveLast > 900) gSMUReviveIdx = 0;
+            NSInteger idx = gSMUReviveIdx;
+            for (NSString *k in @[@"revives", @"reviveCount", @"revive_count", @"count", @"times", @"numRevives"]) {
+                id v = preq[k]; if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) { idx = [v integerValue]; break; }
+            }
+            if (idx < 0) idx = 0; if (idx > 44) idx = 44;
+            int price = kRevival[idx];
+            SMUAddCurrency(YES, 0);
+            int32_t cash = -1, coins = 0;
+            if (gCoinAddr) { SMURead(gCoinAddr - 4, &cash, 4); SMURead(gCoinAddr, &coins, 4); }
+            if (cash < 0) { NSDictionary *bp = gSMUBackup[@"Profile"]; if ([bp isKindOfClass:[NSDictionary class]]) cash = (int32_t)[bp[@"Cash"] integerValue]; }
+            SMULog(@"   -> portal Revive: параметры=%@, возрождение №%ld, цена %d ISO-8, баланс %d", preq, (long)idx + 1, price, cash);
+            if (cash < price) {
+                SMULog(@"   -> portal Revive ОТКАЗ: не хватает ISO-8 (%d/%d)", cash, price);
+                NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}];
+                if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]];
+                return SMUPortalResponseRaw(e);
+            }
+            NSString *er = gCoinAddr ? SMUAddCurrency(YES, -price) : nil;
+            if (!er && gCoinAddr) {
+                uintptr_t ca = gCoinAddr - 4; int32_t was = cash, want = cash - price;
+                for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        int32_t cur = 0;
+                        if (SMURead(ca, &cur, 4) && cur == was) { *(int32_t *)ca = want; SMULog(@"   -> ISO-8 откатился к %d — выставляю %d", cur, want); }
+                    });
+                }
+            }
+            gSMUReviveIdx = idx + 1; gSMUReviveLast = nowT;
+            NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+            if (bp) { bp[@"Cash"] = @(cash - price); SMUSaveBackup(); }
+            NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
+            int32_t lc = 0, lca = 0;
+            if (gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) rv[@"inventory"] = @{@"coins": @(lc), @"cash": @(lca)};
+            else rv[@"inventory"] = @{@"coins": @(coins), @"cash": @(cash - price)};
+            if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
+            SMULog(@"   -> portal Revive: -%d ISO-8 (%d -> %d) (%@) inventory=%@", price, cash, cash - price, er ?: @"ok", rv[@"inventory"]);
+            return SMUPortalResponseRaw(rv);
+        }
         if ([lp hasSuffix:@"/validation/yellowenemy.php"]) {
             // Золотой враг: GameData.Gameplay.YellowEnemiesCashAward = 1 ISO-8 за убийство (дневной лимит YellowEnemiesDailyMax = 1 не применяем).
             // Ключ "yellow_enemy_cash" в smu_mock.json меняет сумму (0 — отключить).
@@ -2924,6 +2969,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             // "story_level_cash" в smu_mock.json (по умолчанию 1). Начисляем в память игры и отдаём итоговый баланс в inventory.coins/cash.
             // issue в запросе = MissionID из GameData.Missions (21 = ISSUE_01_B_01); objIndex — выполненные цели, нумерация с 1.
             // ISO-8 даём по целям, у которых в таблице есть cash.
+            gSMUReviveIdx = 0;
             static NSDictionary *mr = nil;
             if (!mr) mr = [NSJSONSerialization JSONObjectWithData:[kSMUMissionRewardsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
             NSArray *rows = mr[[NSString stringWithFormat:@"%@", preq[@"issue"]]];
@@ -2975,6 +3021,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         }
         if ([lp containsString:@"/infinitemode/"] ||
             [lp containsString:@"/alliances/"]) {
+            if ([lp containsString:@"/infinitemode/"]) gSMUReviveIdx = 0;
             SMULog(@"   -> portal action -> profile document (%@)", lp.lastPathComponent);
             return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], nil);
         }
