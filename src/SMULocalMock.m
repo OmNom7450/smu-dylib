@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r61 (Spider-Ops: восстановление после запуска) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r62 (Spider-Ops: восстановление с первого запроса) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();

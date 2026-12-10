@@ -2108,6 +2108,10 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     SMUFixTimerPortals();
     SMUFixServerClock();
     SMUDailyBonusOnLogin();
+    { // Паучья операция: восстановление в память профиля не зависит от экрана порталов — запускаем с первого запроса игры, пока не восстановилось
+      static dispatch_once_t opsOnce; dispatch_once(&opsOnce, ^{
+        for (NSNumber *dl in @[@3.0, @6.0, @10.0, @15.0, @25.0, @40.0, @70.0, @120.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUOpsRestoreMemory(); });
+      }); }
     SMUSyncBalances();
     SMUDumpTiers();
     // SMUScanTierObjects(); // подмена TierTitle отключена: игра вместо неизвестного ключа локализации показывает «error»
