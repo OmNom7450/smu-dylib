@@ -1049,6 +1049,23 @@ static void SMUPokeConsume(NSString *pn) {   // после открытия ва
 // Однократно после загрузки: находим запись Mystery и определения Uncommon/Rare/Epic в куче (по vtable любого портала), подготавливаем их.
 static void SMUR5InitAll(void);
 static void SMUR5RestoreAll(void);
+// Паучья операция переживает перезапуск игры: состояние (Id, timeStart/timeEnd — абсолютное время) лежит в настройках (smu_ops_state);
+// после запуска игры пишем его в профиль в памяти (как при старте операции), поэтому на экране остаётся ровно столько, сколько реально осталось.
+static void SMUOpsRestoreMemory(void) {
+    NSDictionary *st = [[NSUserDefaults standardUserDefaults] objectForKey:@"smu_ops_state"];
+    if (![st isKindOfClass:[NSDictionary class]] || [st[@"Id"] integerValue] <= 0) return;
+    long sid = [st[@"Id"] integerValue], ts = [st[@"timeStart"] longValue], te = [st[@"timeEnd"] longValue], nowS = (long)time(NULL);
+    typedef struct { uint64_t a, b, c; } SMUOpsSp3;
+    intptr_t sl = _dyld_get_image_vmaddr_slide(0);
+    SMUOpsSp3 (*getSp)(void) = (SMUOpsSp3 (*)(void))(0x10017d4b0 + sl);
+    uintptr_t root = (uintptr_t)getSp().a, prof = 0; int32_t idv = 0;
+    if (!root || !SMURead(root + 0x960, &prof, 8) || !prof || !SMURead(prof + 0x290, &idv, 4)) return;
+    if (idv == (int32_t)sid) return; // уже на месте
+    *(int32_t *)(prof + 0x290) = (int32_t)sid; *(int32_t *)(prof + 0x2b8) = (int32_t)(te - ts);
+    *(double *)(prof + 0x2c0) = (double)te; *(double *)(prof + 0x2c8) = (double)ts;
+    *(int32_t *)(prof + 0x2d4) = (int32_t)(sid / 100) - 1; *(int32_t *)(prof + 0x2d0) = -1;
+    SMULog(@"   -> SpideyOps: операция %ld восстановлена после запуска, осталось %ld с", sid, MAX(0L, te - nowS)); SMULogFlush();
+}
 static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     static BOOL done = NO; if (done) return;
     uintptr_t b = 0, e = 0;
@@ -1148,6 +1165,7 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     }
     SMULog(@"   -> портал-ваучер: готово (Mystery H=0x%lx, найдено определений: %@)", (unsigned long)mysH, [found allKeys]); SMULogFlush();
     for (NSNumber *dl in @[@6.0, @12.0, @25.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUR5InitAll(); SMUR5RestoreAll(); });
+    for (NSNumber *dl in @[@4.0, @10.0, @20.0, @40.0, @70.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([dl doubleValue] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUOpsRestoreMemory(); });
     SMUPokeApply();
 }
 
