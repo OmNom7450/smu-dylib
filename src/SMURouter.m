@@ -650,6 +650,18 @@ static NSString *SMUChargePortal(NSString *portal) {
                       @"Portal_Premium_01": @[@YES, @25], @"Portal_Standard_01": @[@NO, @3000],
                       @"Portal_Standard_02": @[@NO, @3000], @"Portal_Standard_03": @[@NO, @3000],
                       @"Portal_Premium_02": @[@YES, @25], @"Portal_Premium_03": @[@NO, @25],
+                      @"Portal_Standard_04": @[@NO, @3000], @"Portal_Premium_04": @[@YES, @25],
+                      @"Portal_Standard_05": @[@NO, @3000], @"Portal_Premium_05": @[@YES, @25],
+                      @"Portal_Standard_06": @[@NO, @3000], @"Portal_Premium_06": @[@YES, @25],
+                      @"Portal_Standard_07": @[@NO, @3000], @"Portal_Premium_07": @[@YES, @25],
+                      @"Portal_Standard_08": @[@NO, @3000], @"Portal_Premium_08": @[@YES, @25],
+                      @"Portal_Standard_09": @[@NO, @3000], @"Portal_Premium_09": @[@YES, @25],
+                      @"Portal_Standard_10": @[@NO, @3000], @"Portal_Premium_10": @[@YES, @25],
+                      @"Portal_Standard_11": @[@NO, @3000], @"Portal_Premium_11": @[@YES, @25],
+                      @"Portal_Standard_12": @[@NO, @3000], @"Portal_Premium_12": @[@YES, @25],
+                      @"Portal_Standard_13": @[@NO, @3000], @"Portal_Premium_13": @[@YES, @25],
+                      @"Portal_Standard_14": @[@NO, @3000], @"Portal_Premium_14": @[@YES, @25],
+                      @"Portal_Standard_15": @[@NO, @3000], @"Portal_Premium_15": @[@YES, @25],
                       @"Portal_Vip_Platinum": @[@YES, @130], @"Portal_Vip_Gold": @[@YES, @100], @"Portal_Vip_Silver": @[@YES, @75]};
     NSArray *pr = tbl[portal];
     if (!pr) return nil;
@@ -2654,12 +2666,16 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 NSRange us = [item rangeOfString:@"_" options:NSBackwardsSearch];
                 NSString *base = us.location != NSNotFound ? [item substringToIndex:us.location] : item;
                 int32_t target = us.location != NSNotFound ? (int32_t)[[item substringFromIndex:us.location + 1] intValue] : 0;
-                if (target != 2) { SMULog(@"   -> portal BuyItems %@: цена для уровня %d не задана — оставляю как есть", item, target); return SMUPortalResponseRaw(rv); }
-                const int32_t pc = 12500;
+                BOOL moreCr = [base isEqualToString:@"Powerup_MoreCredits"];   // Бонус пузырьков: каждый уровень — 75 ISO-8
+                if (target < 2 || target > 6) { SMULog(@"   -> portal BuyItems %@: цена для уровня %d не задана — оставляю как есть", item, target); return SMUPortalResponseRaw(rv); }
+                // Цена уровня N (с N-1): 2 — 12500, 3 — 30000, 4 — 80000 пузырьков; 5 — 28, 6 — 60 ISO-8.
+                static const int32_t kPuCost[7] = {0, 0, 12500, 30000, 80000, 28, 60};
+                const int32_t pc = moreCr ? 75 : kPuCost[target]; const BOOL pcash = moreCr || target >= 5;
                 SMUAddCurrency(YES, 0);
-                int32_t coins = -1; if (gCoinAddr) SMURead(gCoinAddr, &coins, 4);
-                if (coins < pc) {
-                    SMULog(@"   -> portal BuyItems %@ ОТКАЗ: не хватает пузырьков (%d/%d)", item, coins, pc);
+                int32_t coins = -1, cashv = -1; if (gCoinAddr) { SMURead(gCoinAddr, &coins, 4); SMURead(gCoinAddr - 4, &cashv, 4); }
+                int32_t have = pcash ? cashv : coins;
+                if (have < pc) {
+                    SMULog(@"   -> portal BuyItems %@ ОТКАЗ: не хватает %@ (%d/%d)", item, pcash ? @"ISO-8" : @"пузырьков", have, pc);
                     NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary:@{@"success": @0, @"error": @1}];
                     if (preq[@"srequestID"]) e[@"srequestID"] = @[preq[@"srequestID"]];
                     return SMUPortalResponseRaw(e);
@@ -2667,9 +2683,9 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 uintptr_t la = SMUPowerupLevelAddr(base); int32_t lv = 0;
                 if (!la || !SMURead(la, &lv, 4) || lv < 0 || lv > 100) { SMULog(@"   -> %@: уровень в памяти игры не найден (addr=0x%lx) — не списываю", base, (unsigned long)la); return SMUPortalResponseRaw(rv); }
                 if (lv >= target) { SMULog(@"   -> %@: уже уровень %d — без списания", base, lv); return SMUPortalResponseRaw(rv); }
-                NSString *er = SMUAddCurrency(NO, -pc);
+                NSString *er = SMUAddCurrency(pcash, -pc);
                 *(int32_t *)la = target;
-                int32_t was = coins, want = coins - pc; uintptr_t cad = gCoinAddr;
+                int32_t was = have, want = have - pc; uintptr_t cad = pcash ? gCoinAddr - 4 : gCoinAddr;
                 for (NSNumber *dl in @[@2.0, @5.0, @9.0]) {
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                         int32_t cur = 0;
@@ -2680,8 +2696,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 NSMutableDictionary *bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSMutableDictionary class]] ? gSMUBackup[@"Profile"] : nil;
                 if (bp) { bp[base] = @(target); SMUSaveBackup(); }
                 int32_t cash = 0; if (gCoinAddr) SMURead(gCoinAddr - 4, &cash, 4);
-                rv[@"inventory"] = @{@"coins": @(want), @"cash": @(cash), base: @(target)};
-                SMULog(@"   -> portal BuyItems %@: -%d пузырьков (%d -> %d), %@ уровень %d -> %d (%@)", item, pc, coins, want, base, lv, target, er ?: @"ok");
+                rv[@"inventory"] = @{@"coins": @(pcash ? coins : want), @"cash": @(pcash ? want : cash), base: @(target)};
+                SMULog(@"   -> portal BuyItems %@: -%d %@ (%d -> %d), %@ уровень %d -> %d (%@)", item, pc, pcash ? @"ISO-8" : @"пузырьков", have, want, base, lv, target, er ?: @"ok");
                 return SMUPortalResponseRaw(rv);
             }
             if (!price) { SMULog(@"   -> portal BuyItems %@: цена неизвестна — оставляю как есть", item); return SMUPortalResponseRaw(rv); }
