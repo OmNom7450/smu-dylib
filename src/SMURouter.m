@@ -2441,6 +2441,30 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         if (pf) {
             SMULog(@"   -> portal %@ -> %@", lp.lastPathComponent, pf);
             SMUResponse *r = SMUFileResponse(pf);
+            if (r && [pf isEqualToString:@"events.json"]) {
+                // Ротация событий: 6 ключей из Pool на полные 72 часа (3 суток) от первого запуска; по истечении окна — следующие 6 по кругу.
+                // Начало окна хранится в NSUserDefaults (smu_ev_start); пропущенные окна пропускаются целиком, начало сдвигается кратно 72 ч.
+                id ev = [NSJSONSerialization JSONObjectWithData:r.body options:NSJSONReadingMutableContainers error:nil];
+                NSMutableArray *pool = [ev isKindOfClass:[NSMutableDictionary class]] && [ev[@"Pool"] isKindOfClass:[NSMutableArray class]] ? ev[@"Pool"] : nil;
+                if (pool.count) {
+                    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+                    const double per = 72.0 * 3600.0; const NSInteger act = 6;
+                    double now = [[NSDate date] timeIntervalSince1970], st = [ud doubleForKey:@"smu_ev_start"]; NSInteger cyc = [ud integerForKey:@"smu_ev_cycle"];
+                    if (st <= 0 || st > now) { st = now; cyc = 0; }
+                    else if (now >= st + per) { NSInteger k = (NSInteger)floor((now - st) / per); st += k * per; cyc += k; }
+                    [ud setDouble:st forKey:@"smu_ev_start"]; [ud setInteger:cyc forKey:@"smu_ev_cycle"]; [ud synchronize];
+                    NSMutableArray *sel = [NSMutableArray array]; NSMutableString *keys = [NSMutableString string];
+                    for (NSInteger i = 0; i < act && i < (NSInteger)pool.count; i++) {
+                        id it = pool[(NSUInteger)((cyc * act + i) % (NSInteger)pool.count)]; [sel addObject:it];
+                        if ([it isKindOfClass:[NSDictionary class]]) [keys appendFormat:@"%@ ", it[@"Key"]];
+                    }
+                    ev[@"Pool"] = sel;
+                    NSMutableDictionary *rot = [ev[@"Rotation"] isKindOfClass:[NSMutableDictionary class]] ? ev[@"Rotation"] : nil;
+                    if (rot) { rot[@"Start"] = @((long long)st); rot[@"End"] = @((long long)(st + per)); rot[@"Cycle"] = @(cyc); }
+                    NSData *o2 = [NSJSONSerialization dataWithJSONObject:ev options:0 error:nil];
+                    if (o2) { r.body = o2; SMULog(@"   -> GetEvents: окно %ld, осталось %.0f ч, ключи: %@", (long)cyc, (st + per - now) / 3600.0, keys); }
+                }
+            }
             if (r && [pf isEqualToString:@"special_missions.json"]) {
                 NSArray *loginYears = nil;
                 // Награды за вход: игра берёт из GameData.LoginReward запись с Year/Month == текущей (gmtime) и без неё пишет «нет наград».
