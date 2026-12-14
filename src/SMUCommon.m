@@ -10,6 +10,17 @@ NSString *SMUResourcePath(NSString *fileName) {
     NSBundle *b = [NSBundle mainBundle];
     NSString *name = fileName.stringByDeletingPathExtension;
     NSString *ext = fileName.pathExtension;
+    if ([fileName isEqualToString:@"events.json"]) {
+        // events.json ищем ТОЛЬКО в smu_server: одноимённый файл в data_final — зашифрованный файл самой игры, его не трогаем.
+        NSString *q = [b pathForResource:name ofType:ext inDirectory:@"smu_server"];
+        if (!q) {
+            NSArray *dd = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+            NSString *c = dd.count ? [[dd.firstObject stringByAppendingPathComponent:@"smu_server"] stringByAppendingPathComponent:fileName] : nil;
+            if (c && [[NSFileManager defaultManager] fileExistsAtPath:c]) q = c;
+        }
+        static BOOL logged = NO; if (!logged) { logged = YES; SMULog(@"events.json: %@", q ?: @"НЕ НАЙДЕН в smu_server"); }
+        return q;
+    }
     // Основная папка ресурсов — data_final (затем корень, затем старая smu_server — для совместимости).
     NSString *p = [b pathForResource:name ofType:ext inDirectory:@"data_final"];
     if (!p) p = [b pathForResource:name ofType:ext];
