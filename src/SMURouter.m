@@ -3080,7 +3080,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             else if ([unit isEqualToString:@"HighCombo"]) keys = @[@"maxCombo", @"max_combo", @"highCombo", @"combo", @"combos", @"high_combo"];
             else if ([unit isEqualToString:@"Precision"]) keys = @[@"precision", @"precisionRings", @"rings", @"precisionCount"];
             NSString *usedKey = nil; for (NSString *k in keys) if (preq[k]) { val = [preq[k] doubleValue]; usedKey = k; break; }
-            NSString *pk = [NSString stringWithFormat:@"smu_evp_%@_%ld", ev[@"Key"], (long)cyc], ck = [NSString stringWithFormat:@"smu_evc_%@_%ld", ev[@"Key"], (long)cyc];
+            NSString *pk = [NSString stringWithFormat:@"smu_evp_%@_%ld", ev[@"Key"], (long)cyc], *ck = [NSString stringWithFormat:@"smu_evc_%@_%ld", ev[@"Key"], (long)cyc];
             double prog = [ud doubleForKey:pk];
             prog = [rule isEqualToString:@"Max"] ? MAX(prog, val) : prog + val;
             [ud setDouble:prog forKey:pk];
