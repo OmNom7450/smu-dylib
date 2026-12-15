@@ -1630,6 +1630,25 @@ static void SMUGrantRewardString(NSString *rw, NSMutableDictionary *iv) {
     } else SMULog(@"   -> ежедневный бонус: награда %@ не поддерживается (пропущена)", rw);
 }
 
+// ДИАГНОСТИКА акций: список событий менеджера событий игры (вектор по менеджеру+0x120, элементы по 16 байт: указатель на событие + счётчик).
+// Менеджер даёт функция 0x1003d6de0; Id события — строка по событие+0x10. Пишем в лог, сколько событий игра разобрала из ответа GetEvents.
+static void SMUEventsDiag(const char *tag) {
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    void *(*getEm)(void) = (void *(*)(void))(0x1003d6de0 + slide);
+    __block uintptr_t em = 0;
+    void (^go)(void) = ^{ em = (uintptr_t)getEm(); };
+    if ([NSThread isMainThread]) go(); else dispatch_sync(dispatch_get_main_queue(), go);
+    uintptr_t b = 0, e = 0;
+    if (!em || !SMURead(em + 0x120, &b, 8) || !SMURead(em + 0x128, &e, 8) || e < b || (e - b) / 16 > 1000) {
+        SMULog(@"   -> события в памяти игры (%s): менеджер не читается (em=0x%lx)", tag, (unsigned long)em); return;
+    }
+    NSMutableString *ids = [NSMutableString string];
+    for (uintptr_t el = b; el < e && el < b + 16 * 20; el += 16) {
+        uintptr_t ob = 0; if (!SMURead(el, &ob, 8) || !ob) continue;
+        NSString *id1 = SMUReadStdString(ob + 0x10); [ids appendFormat:@"%@ ", id1 ?: @"?"];
+    }
+    SMULog(@"   -> события в памяти игры (%s): %lu шт. [%@]", tag, (unsigned long)((e - b) / 16), ids);
+}
 static uintptr_t SMUPowerupLevelAddr(NSString *name) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     void *(*getMgr)(void) = (void *(*)(void))(0x1003d7444 + slide);
@@ -2479,6 +2498,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                     NSMutableDictionary *rot = [ev[@"Rotation"] isKindOfClass:[NSMutableDictionary class]] ? ev[@"Rotation"] : nil;
                     if (rot) { rot[@"Start"] = @((long long)st); rot[@"End"] = @((long long)(st + per)); rot[@"Cycle"] = @(cyc); }
                     NSData *o2 = [NSJSONSerialization dataWithJSONObject:ev options:0 error:nil];
+                    for (NSNumber *dl in @[@4.0, @10.0, @20.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dl.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SMUEventsDiag([[NSString stringWithFormat:@"%.0f с", dl.doubleValue] UTF8String]); });
                     if (o2) { r.body = o2; SMULog(@"   -> GetEvents: окно %ld, осталось %.0f ч, ключи: %@", (long)cyc, (st + per - now) / 3600.0, keys); }
                 }
             }
