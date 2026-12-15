@@ -2482,6 +2482,15 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         NSDateFormatter *df = [NSDateFormatter new]; df.dateFormat = @"yyyy-MM-dd HH:mm:ss"; df.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
                         NSString *sd = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:st]], *ed = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:st + per]];
                         NSDictionary *add = [ev[@"Addition"] isKindOfClass:[NSDictionary class]] ? ev[@"Addition"] : @{};
+                        // Вехи: Progression.Leagues[] = {Amount, Reward[]}; места: Leaderboard.Leagues[] = {Size, MinValue, MaxValue, Rewards[]} (разбор 0x10034489c / 0x1002ed6bc).
+                        NSArray *(^msList)(id) = ^NSArray *(id ms) {
+                            NSMutableArray *o = [NSMutableArray array];
+                            if ([ms isKindOfClass:[NSArray class]]) for (id m in ms) if ([m isKindOfClass:[NSArray class]] && [m count] >= 2) [o addObject:@{@"Amount": m[0], @"Reward": m[1]}];
+                            return o; };
+                        NSMutableArray *rkList = [NSMutableArray array];
+                        if ([ev[@"Ranking"] isKindOfClass:[NSArray class]]) for (id r in ev[@"Ranking"]) if ([r isKindOfClass:[NSDictionary class]]) {
+                            NSInteger mn = [r[@"MinValue"] integerValue], mx = [r[@"MaxValue"] integerValue];
+                            [rkList addObject:@{@"Size": @(mx - mn + 1), @"MinValue": @(mn), @"MaxValue": @(mx), @"Rewards": r[@"Rewards"] ?: @[]}]; }
                         NSMutableArray *gev = [NSMutableArray array]; NSInteger first = [ev[@"Rotation"][@"FirstId"] integerValue];
                         for (NSUInteger i = 0; i < sel.count; i++) {
                             NSDictionary *it = sel[i]; if (![it isKindOfClass:[NSDictionary class]]) continue;
@@ -2490,7 +2499,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             [gev addObject:@{@"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)(first + cyc * act + (NSInteger)i)], @"StartDate": sd, @"EndDate": ed, @"Name": @"Regular", @"GatchaName": it[@"Key"] ?: @"", @"LocalizationId": it[@"Key"] ?: @"",
                                                           @"BannerImage": it[@"Banner"] ?: @"", @"Countries": @"", @"MinSpiderPower": @0, @"MaxSpiderPower": @99999999, @"Priority": @(i)},
                                              @"Addition": ad, @"DefaultTexts": tx ?: @{},
-                                             @"Progression": @{@"Unit": it[@"Unit"] ?: @"", @"Rule": it[@"Rule"] ?: @"", @"Milestones": it[@"Milestones"] ?: @[]}}];
+                                             @"Progression": @{@"Unit": it[@"Unit"] ?: @"", @"Leagues": msList(it[@"Milestones"])},
+                                             @"Leaderboard": @{@"Unit": it[@"Unit"] ?: @"", @"Rule": it[@"Rule"] ?: @"Max", @"SizeTotal": @100, @"Leagues": rkList}}];
                         }
                         ev[@"events"] = @{@"Regular": gev};   // разбор 0x10036225c: events — ОБЪЕКТ, значение каждого ключа — МАССИВ событий   // обработчик ответа GetEvents (0x10059d11c) разбирает данные, только если ответ помечен успешным
                         ev[@"success"] = @1;
