@@ -3079,6 +3079,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             else if ([unit isEqualToString:@"CollectCoin"]) keys = @[@"vialsCollected"];
             else if ([unit isEqualToString:@"HighCombo"]) keys = @[@"maxCombo", @"max_combo", @"highCombo", @"combo", @"combos", @"high_combo"];
             else if ([unit isEqualToString:@"Precision"]) keys = @[@"precision", @"precisionRings", @"rings", @"precisionCount"];
+            // Игра сама присылает значение забега для показателя акции в score_progression (из лога: HighCombo -> 36) — берём его в первую очередь.
+            if (preq[@"score_progression"]) keys = @[@"score_progression"];
             NSString *usedKey = nil; for (NSString *k in keys) if (preq[k]) { val = [preq[k] doubleValue]; usedKey = k; break; }
             NSString *pk = [NSString stringWithFormat:@"smu_evp_%@_%ld", ev[@"Key"], (long)cyc], *ck = [NSString stringWithFormat:@"smu_evc_%@_%ld", ev[@"Key"], (long)cyc];
             double prog = [ud doubleForKey:pk];
