@@ -1003,7 +1003,7 @@ static void SMUPokeApply(void) {
 
     // Собираем ВСЕ порталы с ваучером > 0 (без break — не «по одному»)
     NSMutableArray<NSDictionary *> *active = [NSMutableArray array];
-    NSMutableArray *cands = [@[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"] mutableCopy];
+    NSMutableArray *cands = [@[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic", @"Portal_Legendary"] mutableCopy];
     for (NSArray *sc in SMUShowcase()) {
         if (![cands containsObject:sc[0]]) [cands addObject:sc[0]];
     }
@@ -1102,7 +1102,7 @@ static void SMUPortalPoke(uintptr_t M, void *(*getName)(void *)) {
     }
     if (!vtI || !mysH) return;
     done = YES;
-    NSMutableArray *want = [@[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic"] mutableCopy];
+    NSMutableArray *want = [@[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic", @"Portal_Legendary"] mutableCopy];
     for (NSArray *sc in SMUShowcase()) [want addObject:sc[0]];
     NSMutableDictionary *found = [NSMutableDictionary dictionary];
     vm_address_t addr = 0;
@@ -1225,7 +1225,7 @@ static void SMUFixTimerPortals(void) {
                     static NSMutableSet *dumped; if (!dumped) dumped = [NSMutableSet set];
                     static int vecCnt[2]; static NSMutableString *allNames[2];
                     if (!allNames[vi]) allNames[vi] = [NSMutableString string];
-                    NSArray *want = @[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic", @"Portal_Special_01", @"Portal_Special_02", @"Portal_Timer_00", @"Portal_Mystery", @"Portal_Unlimited_01", @"Portal_Standard_00", @"Portal_Vip_Silver", @"Portal_Event_01"];
+                    NSArray *want = @[@"Portal_Uncommon", @"Portal_Rare", @"Portal_Epic", @"Portal_Legendary", @"Portal_Special_01", @"Portal_Special_02", @"Portal_Timer_00", @"Portal_Mystery", @"Portal_Unlimited_01", @"Portal_Standard_00", @"Portal_Vip_Silver", @"Portal_Event_01"];
                     if ([want containsObject:name] && ![dumped containsObject:name]) {
                         [dumped addObject:name];
                         NSMutableString *d = [NSMutableString string];
