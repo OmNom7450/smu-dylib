@@ -3051,6 +3051,61 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(rv);
         }
+        if ([lp hasSuffix:@"/infinitemode/posttime_event.php"]) {
+            // Конец забега в акции: считаем прогресс по показателю события (Unit/Rule из events.json) и выдаём награды новых вех (Pool[].Milestones).
+            SMULog(@"   -> portal PostTime_Event: параметры=%@", preq);
+            NSData *evd = SMULoadResource(@"events.json");
+            id evj = evd ? [NSJSONSerialization JSONObjectWithData:evd options:0 error:nil] : nil;
+            NSArray *pool = [evj isKindOfClass:[NSDictionary class]] && [evj[@"Pool"] isKindOfClass:[NSArray class]] ? evj[@"Pool"] : nil;
+            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+            NSInteger cyc = [ud integerForKey:@"smu_ev_cycle"], firstId = [evj[@"Rotation"][@"FirstId"] integerValue];
+            NSDictionary *ev = nil; NSInteger evIdx = -1;
+            for (NSInteger i = 0; pool.count && i < 6 && i < (NSInteger)pool.count; i++) {
+                NSDictionary *it = pool[(NSUInteger)((cyc * 6 + i) % (NSInteger)pool.count)];
+                NSString *sid = [NSString stringWithFormat:@"%ld", (long)(firstId + cyc * 6 + i)];
+                BOOL idHit = NO; for (NSString *k in @[@"event_id", @"eventId", @"EventId", @"id", @"event"]) if (preq[k] && [[NSString stringWithFormat:@"%@", preq[k]] isEqualToString:sid]) idHit = YES;
+                if (idHit || [preq[@"issue"] integerValue] == [it[@"MissionId"] integerValue] || [[NSString stringWithFormat:@"%@", preq[@"mission_id"]] integerValue] == [it[@"MissionId"] integerValue]) { ev = it; evIdx = i; break; }
+            }
+            NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
+            if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
+            NSMutableDictionary *ex = [NSMutableDictionary dictionary];
+            if (!ev) { SMULog(@"   -> PostTime_Event: событие не определено (issue=%@) — награды не выдаю", preq[@"issue"]); return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], ex); }
+            NSString *unit = ev[@"Unit"] ?: @"", *rule = ev[@"Rule"] ?: @"Sum";
+            double val = 0; NSArray *keys = nil;
+            if ([unit isEqualToString:@"HighScore"]) keys = @[@"score"];
+            else if ([unit isEqualToString:@"EnemyKills"]) keys = @[@"ekilled"];
+            else if ([unit isEqualToString:@"BossKills"]) keys = @[@"bkilled"];
+            else if ([unit isEqualToString:@"TravelDistance"]) keys = @[@"total_distance"];
+            else if ([unit isEqualToString:@"CollectCoin"]) keys = @[@"vialsCollected"];
+            else if ([unit isEqualToString:@"HighCombo"]) keys = @[@"maxCombo", @"max_combo", @"highCombo", @"combo", @"combos", @"high_combo"];
+            else if ([unit isEqualToString:@"Precision"]) keys = @[@"precision", @"precisionRings", @"rings", @"precisionCount"];
+            NSString *usedKey = nil; for (NSString *k in keys) if (preq[k]) { val = [preq[k] doubleValue]; usedKey = k; break; }
+            NSString *pk = [NSString stringWithFormat:@"smu_evp_%@_%ld", ev[@"Key"], (long)cyc], ck = [NSString stringWithFormat:@"smu_evc_%@_%ld", ev[@"Key"], (long)cyc];
+            double prog = [ud doubleForKey:pk];
+            prog = [rule isEqualToString:@"Max"] ? MAX(prog, val) : prog + val;
+            [ud setDouble:prog forKey:pk];
+            NSMutableArray *claimed = [[ud arrayForKey:ck] mutableCopy] ?: [NSMutableArray array];
+            SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
+            NSMutableDictionary *iv = [NSMutableDictionary dictionary]; int nNew = 0;
+            NSArray *ms = [ev[@"Milestones"] isKindOfClass:[NSArray class]] ? ev[@"Milestones"] : @[];
+            for (NSUInteger m = 0; m < ms.count; m++) {
+                NSArray *mm = ms[m]; if (![mm isKindOfClass:[NSArray class]] || mm.count < 2) continue;
+                if (prog >= [mm[0] doubleValue] && ![claimed containsObject:@(m)]) {
+                    [claimed addObject:@(m)]; nNew++;
+                    for (NSString *r in ([mm[1] isKindOfClass:[NSArray class]] ? mm[1] : @[])) SMUGrantRewardString(r, iv);
+                    SMULog(@"   -> акция %@: веха %lu достигнута (%.0f >= %@) — награда %@", ev[@"Key"], (unsigned long)m + 1, prog, mm[0], mm[1]);
+                }
+            }
+            [ud setObject:claimed forKey:ck]; [ud synchronize];
+            SMULog(@"   -> акция %@ (%@/%@): значение забега %.1f (поле %@), прогресс %.1f, новых вех %d", ev[@"Key"], unit, rule, val, usedKey ?: @"НЕ НАЙДЕНО", prog, nNew);
+            int32_t lc = 0, lca = 0;
+            if (gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) {
+                NSMutableDictionary *doc0 = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
+                NSMutableDictionary *iv2 = [doc0[@"inventory"] isKindOfClass:[NSDictionary class]] ? [doc0[@"inventory"] mutableCopy] : [NSMutableDictionary dictionary];
+                iv2[@"coins"] = @(lc); iv2[@"cash"] = @(lca); ex[@"inventory"] = iv2;
+            }
+            return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], ex);
+        }
         if ([lp hasSuffix:@"/infinitemode/posttime_infinitemode.php"] && ![preq[@"mission_type"] isEqual:@"Infinite"]) {
             // Конец сюжетного уровня (из лога: mission_type=Story, issue, objIndex=[выполненные цели], vialsCollected). Награда ISO-8 — ключ
             // "story_level_cash" в smu_mock.json (по умолчанию 1). Начисляем в память игры и отдаём итоговый баланс в inventory.coins/cash.
