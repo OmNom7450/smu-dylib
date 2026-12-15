@@ -2492,7 +2492,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                              @"Addition": ad, @"DefaultTexts": tx ?: @{},
                                              @"Progression": @{@"Unit": it[@"Unit"] ?: @"", @"Rule": it[@"Rule"] ?: @"", @"Milestones": it[@"Milestones"] ?: @[]}}];
                         }
-                        ev[@"events"] = gev;   // обработчик ответа GetEvents (0x10059d11c) разбирает данные, только если ответ помечен успешным
+                        ev[@"events"] = @{@"Regular": gev};   // разбор 0x10036225c: events — ОБЪЕКТ, значение каждого ключа — МАССИВ событий   // обработчик ответа GetEvents (0x10059d11c) разбирает данные, только если ответ помечен успешным
                         ev[@"success"] = @1;
                     }
                     NSMutableDictionary *rot = [ev[@"Rotation"] isKindOfClass:[NSMutableDictionary class]] ? ev[@"Rotation"] : nil;
