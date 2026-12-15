@@ -2473,7 +2473,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                              @"Addition": ad, @"DefaultTexts": tx ?: @{},
                                              @"Progression": @{@"Unit": it[@"Unit"] ?: @"", @"Rule": it[@"Rule"] ?: @"", @"Milestones": it[@"Milestones"] ?: @[]}}];
                         }
-                        ev[@"events"] = gev;
+                        ev[@"events"] = gev;   // обработчик ответа GetEvents (0x10059d11c) разбирает данные, только если ответ помечен успешным
+                        ev[@"success"] = @1;
                     }
                     NSMutableDictionary *rot = [ev[@"Rotation"] isKindOfClass:[NSMutableDictionary class]] ? ev[@"Rotation"] : nil;
                     if (rot) { rot[@"Start"] = @((long long)st); rot[@"End"] = @((long long)(st + per)); rot[@"Cycle"] = @(cyc); }
