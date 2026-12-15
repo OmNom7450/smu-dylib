@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r68 (опыт: события в формате игры) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r69 (events: General.Name=Regular) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();

@@ -2459,8 +2459,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         if ([it isKindOfClass:[NSDictionary class]]) [keys appendFormat:@"%@ ", it[@"Key"]];
                     }
                     ev[@"Pool"] = sel;
-                    {   // ОПЫТ: события в формате, который читает игра (блок General с датами, Addition, DefaultTexts, Progression),
-                        // кладём под вероятными ключами контейнера. Лишние ключи игра игнорирует.
+                    {   // ОПЫТ: события в формате игры: верхний ключ "events" (из бинарника), General.Name = тип события ("Regular"), Id — строка, даты "yyyy-MM-dd HH:mm:ss".
                         NSDateFormatter *df = [NSDateFormatter new]; df.dateFormat = @"yyyy-MM-dd HH:mm:ss"; df.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
                         NSString *sd = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:st]], *ed = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:st + per]];
                         NSDictionary *add = [ev[@"Addition"] isKindOfClass:[NSDictionary class]] ? ev[@"Addition"] : @{};
@@ -2469,12 +2468,12 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             NSDictionary *it = sel[i]; if (![it isKindOfClass:[NSDictionary class]]) continue;
                             NSMutableDictionary *ad = [add mutableCopy]; ad[@"MissionId"] = it[@"MissionId"] ?: @0;
                             NSDictionary *tx = [it[@"Texts"] isKindOfClass:[NSDictionary class]] ? (it[@"Texts"][@"en"] ?: it[@"Texts"][@"pt"]) : @{};
-                            [gev addObject:@{@"General": @{@"Id": @(first + cyc * act + (NSInteger)i), @"StartDate": sd, @"EndDate": ed, @"Name": it[@"Key"] ?: @"", @"LocalizationId": it[@"Key"] ?: @"",
+                            [gev addObject:@{@"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)(first + cyc * act + (NSInteger)i)], @"StartDate": sd, @"EndDate": ed, @"Name": @"Regular", @"GatchaName": it[@"Key"] ?: @"", @"LocalizationId": it[@"Key"] ?: @"",
                                                           @"BannerImage": it[@"Banner"] ?: @"", @"Countries": @"", @"MinSpiderPower": @0, @"MaxSpiderPower": @99999999, @"Priority": @(i)},
                                              @"Addition": ad, @"DefaultTexts": tx ?: @{},
                                              @"Progression": @{@"Unit": it[@"Unit"] ?: @"", @"Rule": it[@"Rule"] ?: @"", @"Milestones": it[@"Milestones"] ?: @[]}}];
                         }
-                        ev[@"Regular"] = gev; ev[@"Events"] = gev;
+                        ev[@"events"] = gev;
                     }
                     NSMutableDictionary *rot = [ev[@"Rotation"] isKindOfClass:[NSMutableDictionary class]] ? ev[@"Rotation"] : nil;
                     if (rot) { rot[@"Start"] = @((long long)st); rot[@"End"] = @((long long)(st + per)); rot[@"Cycle"] = @(cyc); }
