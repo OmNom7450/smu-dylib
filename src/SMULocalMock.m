@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r75 (акции: score_progression) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r76 (акции: окна по полуночи UTC, сброс прогресса) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();

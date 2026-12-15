@@ -2468,9 +2468,13 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 if (pool.count) {
                     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
                     const double per = 72.0 * 3600.0; const NSInteger act = 6;
-                    double now = [[NSDate date] timeIntervalSince1970], st = [ud doubleForKey:@"smu_ev_start"]; NSInteger cyc = [ud integerForKey:@"smu_ev_cycle"];
-                    if (st <= 0 || st > now) { st = now; cyc = 0; }
-                    else if (now >= st + per) { NSInteger k = (NSInteger)floor((now - st) / per); st += k * per; cyc += k; }
+                    // Окна выровнены по полуночи UTC: 3 суток от 2026-01-05 00:00 UTC (Rotation.Epoch); акции заканчиваются в 00:00 UTC.
+                    double now = [[NSDate date] timeIntervalSince1970], st; NSInteger cyc;
+                    { const double ep = 1767571200.0; if (now < ep) { st = ep; cyc = 0; } else { cyc = (NSInteger)floor((now - ep) / per); st = ep + cyc * per; } }
+                    // Смена окна — прогресс и полученные вехи прошлых окон сбрасываются (ключи smu_evp_/smu_evc_ другого окна удаляются).
+                    for (NSString *uk in [[ud dictionaryRepresentation] allKeys]) {
+                        if (([uk hasPrefix:@"smu_evp_"] || [uk hasPrefix:@"smu_evc_"]) && ![uk hasSuffix:[NSString stringWithFormat:@"_%ld", (long)cyc]]) { [ud removeObjectForKey:uk]; SMULog(@"   -> акции: прогресс прошлого окна сброшен (%@)", uk); }
+                    }
                     [ud setDouble:st forKey:@"smu_ev_start"]; [ud setInteger:cyc forKey:@"smu_ev_cycle"]; [ud synchronize];
                     NSMutableArray *sel = [NSMutableArray array]; NSMutableString *keys = [NSMutableString string];
                     for (NSInteger i = 0; i < act && i < (NSInteger)pool.count; i++) {
@@ -3058,7 +3062,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             id evj = evd ? [NSJSONSerialization JSONObjectWithData:evd options:0 error:nil] : nil;
             NSArray *pool = [evj isKindOfClass:[NSDictionary class]] && [evj[@"Pool"] isKindOfClass:[NSArray class]] ? evj[@"Pool"] : nil;
             NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-            NSInteger cyc = [ud integerForKey:@"smu_ev_cycle"], firstId = [evj[@"Rotation"][@"FirstId"] integerValue];
+            NSInteger firstId = [evj[@"Rotation"][@"FirstId"] integerValue], cyc = 0;
+            { const double ep = 1767571200.0, nw = [[NSDate date] timeIntervalSince1970]; if (nw >= ep) cyc = (NSInteger)floor((nw - ep) / (72.0 * 3600.0)); }
             NSDictionary *ev = nil; NSInteger evIdx = -1;
             for (NSInteger i = 0; pool.count && i < 6 && i < (NSInteger)pool.count; i++) {
                 NSDictionary *it = pool[(NSUInteger)((cyc * 6 + i) % (NSInteger)pool.count)];
