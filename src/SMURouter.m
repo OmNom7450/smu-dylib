@@ -1647,7 +1647,18 @@ static void SMUEventsDiag(const char *tag) {
         uintptr_t ob = 0; if (!SMURead(el, &ob, 8) || !ob) continue;
         NSString *id1 = SMUReadStdString(ob + 0x10);
         uint32_t ty = 0; uint8_t f238 = 0, f239 = 0; SMURead(ob + 8, &ty, 4); SMURead(ob + 0x238, &f238, 1); SMURead(ob + 0x239, &f239, 1);
-        [ids appendFormat:@"%@(тип %u, ф238=%u, ф239=%u) ", id1 ?: @"?", ty, f238, f239];
+        // «Дней осталось»: виртуальный метод события +0x18 (0x1003d4ce8) — по нему игра решает, годится ли событие для слота особой акции (>= 1).
+        long days = -9999; { uintptr_t vt = 0, fn = 0; if (SMURead(ob, &vt, 8) && vt && SMURead(vt + 0x18, &fn, 8) && fn) {
+            __block long dv = 0; long (*cf)(void *) = (long (*)(void *))fn; void *obp = (void *)ob;
+            void (^cb)(void) = ^{ dv = cf(obp); }; if ([NSThread isMainThread]) cb(); else dispatch_sync(dispatch_get_main_queue(), cb); days = dv; } }
+        [ids appendFormat:@"%@(тип %u, дней=%ld, ф238=%u, ф239=%u) ", id1 ?: @"?", ty, days, f238, f239];
+    }
+    {   // внутренний список менеджера +0xb8 (узлы: next=[node], shared_ptr события=[node+0x28]) — из него слот выбирает кандидата
+        uintptr_t nd = 0; SMURead(em + 0xb8, &nd, 8); NSMutableString *bl = [NSMutableString string]; int cnt = 0;
+        while (nd && cnt < 30) { uintptr_t evp = 0, nx = 0; SMURead(nd + 0x28, &evp, 8); SMURead(nd, &nx, 8);
+            NSString *bid = evp ? SMUReadStdString(evp + 0x10) : nil; uint32_t bty = 0; if (evp) SMURead(evp + 8, &bty, 4);
+            [bl appendFormat:@"%@(тип %u) ", bid ?: @"?", bty]; cnt++; nd = nx; }
+        SMULog(@"   -> список +0xb8 (%s): %d шт. [%@]", tag, cnt, bl);
     }
     {   // слот «особой акции» менеджера (+0x180/+0x188: shared_ptr) — из него кнопка ОСОБАЯ АКЦИЯ берёт событие (0x100365510)
         uintptr_t sp0 = 0, sp1 = 0; SMURead(em + 0x180, &sp0, 8); SMURead(em + 0x188, &sp1, 8);
@@ -2517,7 +2528,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         {   // ОСОБАЯ АКЦИЯ (events.json -> Special): многодневная, глава меняется каждые PeriodDays суток по кругу Order; отдельная кнопка «Особая акция».
                             NSDictionary *sp = [ev[@"Special"] isKindOfClass:[NSDictionary class]] ? ev[@"Special"] : nil;
                             NSArray *ord = [sp[@"Order"] isKindOfClass:[NSArray class]] ? sp[@"Order"] : nil;
-                            if (sp && ord.count) {
+                            if (sp && ord.count && [sp[@"AsMultiDay"] boolValue]) {   // MultiDay-вариант включается только ключом Special.AsMultiDay=true (по умолчанию выключен: кнопка «Особая акция» — не MultiDay)
                                 NSDateFormatter *d2 = [NSDateFormatter new]; d2.dateFormat = @"yyyy-MM-dd"; d2.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; d2.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
                                 NSDate *epd = [d2 dateFromString:sp[@"Epoch"] ?: @"2026-10-19"];
                                 double sep = epd ? [epd timeIntervalSince1970] : 1792368000.0;
