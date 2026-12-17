@@ -21,6 +21,16 @@ NSString *SMUResourcePath(NSString *fileName) {
         static BOOL logged = NO; if (!logged) { logged = YES; SMULog(@"events.json: %@", q ?: @"НЕ НАЙДЕН в smu_server"); }
         return q;
     }
+    if ([fileName isEqualToString:@"special_missions.json"] || [fileName hasPrefix:@"levels_"] || [fileName hasPrefix:@"strings_"]) {
+        // Файлы особой акции (special_missions.json, levels_*.dat, strings_*.dat): сначала smu_server, при отсутствии — прежний порядок поиска.
+        NSString *q = [b pathForResource:name ofType:ext inDirectory:@"smu_server"];
+        if (!q) {
+            NSArray *dd = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+            NSString *c = dd.count ? [[dd.firstObject stringByAppendingPathComponent:@"smu_server"] stringByAppendingPathComponent:fileName] : nil;
+            if (c && [[NSFileManager defaultManager] fileExistsAtPath:c]) q = c;
+        }
+        if (q) { SMULogOnce([@"smu_server: " stringByAppendingString:fileName]); return q; }
+    }
     // Основная папка ресурсов — data_final (затем корень, затем старая smu_server — для совместимости).
     NSString *p = [b pathForResource:name ofType:ext inDirectory:@"data_final"];
     if (!p) p = [b pathForResource:name ofType:ext];

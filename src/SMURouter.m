@@ -2521,6 +2521,11 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                 NSDictionary *ch = [sp[@"Chapters"] isKindOfClass:[NSDictionary class]] ? sp[@"Chapters"] : @{};
                                 NSDictionary *tt = [sp[@"Texts"][ck2] isKindOfClass:[NSDictionary class]] ? sp[@"Texts"][ck2] : @{};
                                 NSString *title = tt[@"en"] ?: tt[@"pt"] ?: ck2;
+                                // special_missions.json (smu_server): Chapters[<глава>].First — первая миссия главы; иначе берём Chapters из events.json.
+                                id smj = nil; { NSData *smd = SMULoadResource(@"special_missions.json"); if (smd) smj = [NSJSONSerialization JSONObjectWithData:smd options:0 error:nil]; }
+                                id smf = [smj isKindOfClass:[NSDictionary class]] && [smj[@"Chapters"] isKindOfClass:[NSDictionary class]] && [smj[@"Chapters"][ck2] isKindOfClass:[NSDictionary class]] ? smj[@"Chapters"][ck2][@"First"] : nil;
+                                if (smf) { NSMutableDictionary *chm = [ch mutableCopy]; chm[ck2] = smf; ch = chm; }
+                                SMULog(@"   -> особая акция: special_missions.json %@, миссия главы %@ = %@", smj ? @"прочитан" : @"НЕ НАЙДЕН", ck2, smf ?: @"(из events.json)");
                                 NSMutableDictionary *ad2 = [add mutableCopy]; ad2[@"MissionId"] = ch[ck2] ?: @0;
                                 NSString *sd2 = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:sst]], *ed2 = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:sst + sper]];
                                 NSDictionary *mev = @{@"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"MultiDay", @"GatchaName": ck2, @"LocalizationId": ck2,
