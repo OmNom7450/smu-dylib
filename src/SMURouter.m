@@ -1645,7 +1645,14 @@ static void SMUEventsDiag(const char *tag) {
     NSMutableString *ids = [NSMutableString string];
     for (uintptr_t el = b; el < e && el < b + 16 * 20; el += 16) {
         uintptr_t ob = 0; if (!SMURead(el, &ob, 8) || !ob) continue;
-        NSString *id1 = SMUReadStdString(ob + 0x10); [ids appendFormat:@"%@ ", id1 ?: @"?"];
+        NSString *id1 = SMUReadStdString(ob + 0x10);
+        uint32_t ty = 0; uint8_t f238 = 0, f239 = 0; SMURead(ob + 8, &ty, 4); SMURead(ob + 0x238, &f238, 1); SMURead(ob + 0x239, &f239, 1);
+        [ids appendFormat:@"%@(тип %u, ф238=%u, ф239=%u) ", id1 ?: @"?", ty, f238, f239];
+    }
+    {   // слот «особой акции» менеджера (+0x180/+0x188: shared_ptr) — из него кнопка ОСОБАЯ АКЦИЯ берёт событие (0x100365510)
+        uintptr_t sp0 = 0, sp1 = 0; SMURead(em + 0x180, &sp0, 8); SMURead(em + 0x188, &sp1, 8);
+        NSString *sid = sp0 ? SMUReadStdString(sp0 + 0x10) : nil;
+        SMULog(@"   -> слот особой акции (%s): ptr=0x%lx id=%@", tag, (unsigned long)sp0, sid ?: @"(пусто)");
     }
     SMULog(@"   -> события в памяти игры (%s): %lu шт. [%@]", tag, (unsigned long)((e - b) / 16), ids);
 }
