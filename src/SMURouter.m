@@ -2528,7 +2528,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         {   // ОСОБАЯ АКЦИЯ (events.json -> Special): многодневная, глава меняется каждые PeriodDays суток по кругу Order; отдельная кнопка «Особая акция».
                             NSDictionary *sp = [ev[@"Special"] isKindOfClass:[NSDictionary class]] ? ev[@"Special"] : nil;
                             NSArray *ord = [sp[@"Order"] isKindOfClass:[NSArray class]] ? sp[@"Order"] : nil;
-                            if (sp && ord.count && [sp[@"AsMultiDay"] boolValue]) {   // MultiDay-вариант включается только ключом Special.AsMultiDay=true (по умолчанию выключен: кнопка «Особая акция» — не MultiDay)
+                            if (sp && ord.count && ![sp[@"Disabled"] boolValue]) {   // особая акция = тип SocialMap (4): события этого типа игра кладёт в отдельную карту (+0xa8), из неё берётся слот кнопки «Особая акция» (0x1003649e0)
                                 NSDateFormatter *d2 = [NSDateFormatter new]; d2.dateFormat = @"yyyy-MM-dd"; d2.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; d2.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
                                 NSDate *epd = [d2 dateFromString:sp[@"Epoch"] ?: @"2026-10-19"];
                                 double sep = epd ? [epd timeIntervalSince1970] : 1792368000.0;
@@ -2563,13 +2563,13 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                                            @"Progression": @{@"Unit": @"Missions", @"Leagues": @[dl]}}];
                                     }
                                 }
-                                NSDictionary *mev = @{@"Multi": multi, @"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"MultiDay", @"GatchaName": ck2, @"LocalizationId": ck2,
+                                (void)multi; NSDictionary *mev = @{@"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"SocialMap", @"GatchaName": ck2, @"LocalizationId": ck2,
                                                                     @"BannerImage": sp[@"Banner"] ?: @"", @"Countries": @"", @"MinSpiderPower": @0, @"MaxSpiderPower": @99999999, @"Priority": @0},
                                                       @"Addition": ad2,
                                                       @"DefaultTexts": @{@"Title": title, @"BannerText": title, @"BriefDesc": title, @"DialogText": title, @"ProgRwdTitle": @"Milestone rewards", @"RulesDesc": title, @"ObjTitle": title, @"ObjDesc": title},
                                                       @"Progression": @{@"Unit": @"Missions", @"Leagues": msList(sp[@"Milestones"])},
                                                       @"Leaderboard": @{@"Unit": @"Missions", @"Rule": @"Max", @"SizeTotal": @100, @"Leagues": @[]}};
-                                evAll[@"MultiDay"] = @[mev];
+                                evAll[@"SocialMap"] = @[mev];
                                 SMULog(@"   -> особая акция: глава %@ (миссия %@), окно %ld, ещё %.0f ч", ck2, ch[ck2], (long)sc, (sst + sper - now) / 3600.0);
                             }
                         }
