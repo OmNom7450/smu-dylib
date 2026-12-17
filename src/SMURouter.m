@@ -2637,11 +2637,30 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             return r;
                         }
                         if (loginYears) secs[@"LoginReward"] = loginYears;
-                        {   // «Особая акция» — разблокируемая функция: GameStaticSection.UnlockFeatures["Special Event"] = "Experienced" (лига 3, сила команды от 80).
-                            // Открываем её с первой лиги (Rookie), чтобы кнопка не зависела от силы команды.
+                        {   // «Особая акция» доступна с _current_league >= 2; при лиге < 2 не открываем.
                             NSMutableDictionary *gss = [secs[@"GameStaticSection"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"GameStaticSection"] : nil;
                             NSMutableDictionary *ufs = [gss[@"UnlockFeatures"] isKindOfClass:[NSMutableDictionary class]] ? gss[@"UnlockFeatures"] : nil;
-                            if (ufs) { SMULog(@"   -> GetGameData: UnlockFeatures[Special Event] был %@ -> Rookie", ufs[@"Special Event"]); ufs[@"Special Event"] = @"Rookie"; }
+                            if (ufs) {
+                                SMULoadBackupIfNeeded();
+                                NSInteger curLg = 0;
+                                id bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Profile"] : nil;
+                                if (bp && bp[@"_current_league"] != nil) {
+                                    curLg = [bp[@"_current_league"] integerValue];
+                                } else {
+                                    id sd = [[SMUProfile shared] startDocumentConsumingMail:NO];
+                                    if ([sd isKindOfClass:[NSDictionary class]] && sd[@"_current_league"] != nil) {
+                                        curLg = [sd[@"_current_league"] integerValue];
+                                    }
+                                }
+                                id origReq = ufs[@"Special Event"];
+                                if (curLg >= 2) {
+                                    ufs[@"Special Event"] = @"Rookie";
+                                    SMULog(@"   -> GetGameData: _current_league=%ld (>=2), UnlockFeatures[Special Event]: %@ -> Rookie", (long)curLg, origReq);
+                                } else {
+                                    ufs[@"Special Event"] = @"_LOCKED_LEAGUE_2_";
+                                    SMULog(@"   -> GetGameData: _current_league=%ld (<2), UnlockFeatures[Special Event] закрыт (было %@)", (long)curLg, origReq);
+                                }
+                            }
                         }
                         // Версия данных должна совпадать с версией клиента (4.6.0c), иначе игра показывает «Требуется обновиться до последней версии».
                         {
