@@ -2528,7 +2528,24 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                 SMULog(@"   -> особая акция: special_missions.json %@, миссия главы %@ = %@", smj ? @"прочитан" : @"НЕ НАЙДЕН", ck2, smf ?: @"(из events.json)");
                                 NSMutableDictionary *ad2 = [add mutableCopy]; ad2[@"MissionId"] = ch[ck2] ?: @0;
                                 NSString *sd2 = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:sst]], *ed2 = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:sst + sper]];
-                                NSDictionary *mev = @{@"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"MultiDay", @"GatchaName": ck2, @"LocalizationId": ck2,
+                                // Ключ "Multi" (разбор 0x10029ca00): МАССИВ «дней» события; у MultiDay игра отбрасывает акцию, если дней < 3 или > 7.
+                                // День = {MultydayParams{Cost,DayID}, Addition, DefaultTexts, Progression{Unit,Leagues}} (0x1003e01a0).
+                                NSMutableArray *multi = [NSMutableArray array];
+                                {
+                                    NSArray *mls = msList(sp[@"Milestones"]);
+                                    NSArray *irw = [sp[@"IssueRewards"] isKindOfClass:[NSArray class]] ? sp[@"IssueRewards"] : @[];
+                                    NSUInteger nd = MIN(7, MAX(3, mls.count));
+                                    for (NSUInteger di = 0; di < nd; di++) {
+                                        NSDictionary *lg = mls.count ? mls[MIN(di, mls.count - 1)] : @{@"Amount": @1, @"Reward": @[]};
+                                        NSMutableDictionary *dl = [lg mutableCopy];
+                                        if (di < irw.count && [irw[di] isKindOfClass:[NSArray class]] && ![dl[@"Reward"] count]) dl[@"Reward"] = irw[di];
+                                        [multi addObject:@{@"MultydayParams": @{@"Cost": @0, @"DayID": [NSString stringWithFormat:@"%lu", (unsigned long)(di + 1)]},
+                                                           @"Addition": ad2,
+                                                           @"DefaultTexts": @{@"Title": title, @"BannerText": title, @"BriefDesc": title, @"DialogText": title, @"ProgRwdTitle": @"Milestone rewards", @"RulesDesc": title, @"ObjTitle": title, @"ObjDesc": title},
+                                                           @"Progression": @{@"Unit": @"Missions", @"Leagues": @[dl]}}];
+                                    }
+                                }
+                                NSDictionary *mev = @{@"Multi": multi, @"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"MultiDay", @"GatchaName": ck2, @"LocalizationId": ck2,
                                                                     @"BannerImage": sp[@"Banner"] ?: @"", @"Countries": @"", @"MinSpiderPower": @0, @"MaxSpiderPower": @99999999, @"Priority": @0},
                                                       @"Addition": ad2,
                                                       @"DefaultTexts": @{@"Title": title, @"BannerText": title, @"BriefDesc": title, @"DialogText": title, @"ProgRwdTitle": @"Milestone rewards", @"RulesDesc": title, @"ObjTitle": title, @"ObjDesc": title},
