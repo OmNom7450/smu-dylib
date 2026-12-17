@@ -2637,6 +2637,12 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             return r;
                         }
                         if (loginYears) secs[@"LoginReward"] = loginYears;
+                        {   // «Особая акция» — разблокируемая функция: GameStaticSection.UnlockFeatures["Special Event"] = "Experienced" (лига 3, сила команды от 80).
+                            // Открываем её с первой лиги (Rookie), чтобы кнопка не зависела от силы команды.
+                            NSMutableDictionary *gss = [secs[@"GameStaticSection"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"GameStaticSection"] : nil;
+                            NSMutableDictionary *ufs = [gss[@"UnlockFeatures"] isKindOfClass:[NSMutableDictionary class]] ? gss[@"UnlockFeatures"] : nil;
+                            if (ufs) { SMULog(@"   -> GetGameData: UnlockFeatures[Special Event] был %@ -> Rookie", ufs[@"Special Event"]); ufs[@"Special Event"] = @"Rookie"; }
+                        }
                         // Версия данных должна совпадать с версией клиента (4.6.0c), иначе игра показывает «Требуется обновиться до последней версии».
                         {
                             NSString *cid = [preq[@"client_id"] isKindOfClass:[NSString class]] ? preq[@"client_id"] : nil;
