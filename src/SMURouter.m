@@ -3258,6 +3258,9 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                     iv2[@"coins"] = @(lc); iv2[@"cash"] = @(lca); ex[@"inventory"] = iv2;
                 }
             }
+            SMULog(@"   -> [диагностика r98] ПОЛНЫЙ запрос PostTime_World2099: %@", preq);
+            { NSDictionary *dd = [[SMUProfile shared] startDocumentConsumingMail:NO]; NSMutableDictionary *dx = [dd mutableCopy] ?: [NSMutableDictionary dictionary]; [dx addEntriesFromDictionary:ex];
+              SMULog(@"   -> [диагностика r98] ключи ответа: %@; extra=%@", [[dx allKeys] sortedArrayUsingSelector:@selector(compare:)], ex); }
             return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], ex);
         }
         if ([lp hasSuffix:@"/infinitemode/posttime_event.php"]) {
