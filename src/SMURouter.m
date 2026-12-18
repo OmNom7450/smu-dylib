@@ -2634,40 +2634,13 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                                            @"Progression": @{@"Unit": @"Missions", @"Leagues": @[dl]}}];
                                     }
                                 }
-                                (void)multi; NSMutableDictionary *mev = [@{
-                                @"active": @YES,
-                                @"locked": @NO,
-                                @"General": @{
-                                    @"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)],
-                                    @"StartDate": sd2,
-                                    @"EndDate": ed2,
-                                    @"Name": @"SocialMap",
-                                    @"GatchaName": ck2,
-                                    @"LocalizationId": ck2,
-                                    @"BannerImage": sp[@"Banner"] ?: @"",
-                                    @"Countries": @"",
-                                    @"MinSpiderPower": @0,
-                                    @"MaxSpiderPower": @99999999,
-                                    @"Priority": @0
-                                },
-                                @"Addition": ad2,
-                                @"DefaultTexts": @{
-                                    @"Title": title,
-                                    @"BannerText": title,
-                                    @"BriefDesc": title,
-                                    @"DialogText": title,
-                                    @"ProgRwdTitle": @"Milestone rewards",
-                                    @"RulesDesc": title,
-                                    @"ObjTitle": title,
-                                    @"ObjDesc": title
-                                },
-                                @"Progression": @{@"Unit": @"Missions", @"Leagues": msList(sp[@"Milestones"])},
-                                @"Leaderboard": @{@"Unit": @"Missions", @"Rule": @"Max", @"SizeTotal": @100, @"Leagues": @[]}
-                            } mutableCopy];
-                            if (multi.count >= 3 && multi.count <= 7) {
-                                mev[@"Multi"] = multi;
-                            }
-                            evAll[@"SocialMap"] = @[mev];
+                                (void)multi; NSDictionary *mev = @{@"active": @YES, @"locked": @NO, @"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"SocialMap", @"GatchaName": ck2, @"LocalizationId": ck2,
+                                                                    @"BannerImage": sp[@"Banner"] ?: @"", @"Countries": @"", @"MinSpiderPower": @0, @"MaxSpiderPower": @99999999, @"Priority": @0},
+                                                      @"Addition": ad2,
+                                                      @"DefaultTexts": @{@"Title": title, @"BannerText": title, @"BriefDesc": title, @"DialogText": title, @"ProgRwdTitle": @"Milestone rewards", @"RulesDesc": title, @"ObjTitle": title, @"ObjDesc": title},
+                                                      @"Progression": @{@"Unit": @"Missions", @"Leagues": msList(sp[@"Milestones"])},
+                                                      @"Leaderboard": @{@"Unit": @"Missions", @"Rule": @"Max", @"SizeTotal": @100, @"Leagues": @[]}};
+                                evAll[@"SocialMap"] = @[mev];
                                 SMULog(@"   -> особая акция: глава %@ (миссия %@), окно %ld, ещё %.0f ч", ck2, ch[ck2], (long)sc, (sst + sper - now) / 3600.0);
                             }
                         }
@@ -3241,22 +3214,13 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 NSMutableArray *done = [[ud arrayForKey:mk] mutableCopy] ?: [NSMutableArray array];
                 NSNumber *iss = @([preq[@"issue"] integerValue]);
                 NSMutableDictionary *iv = [NSMutableDictionary dictionary]; int nNew = 0;
-                NSMutableArray<NSDictionary *> *processedRewards = [NSMutableArray array];
-                void (^grantOne)(NSString *) = ^(NSString *r) {
-                    SMUGrantRewardString(r, iv);
-                    NSArray *pr = [r componentsSeparatedByString:@":"];
-                    if (pr.count == 2) {
-                        NSNumber *amt = @([pr[1] integerValue]);
-                        [processedRewards addObject:@{@"item": pr[0], @"Amount": amt, @"quantity": amt}];
-                    }
-                };
                 SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
                 if (![done containsObject:iss]) {
                     [done addObject:iss]; [ud setObject:done forKey:mk];
                     NSArray *irw = [spx[@"IssueRewards"] isKindOfClass:[NSArray class]] ? spx[@"IssueRewards"] : @[];
                     NSUInteger ii = done.count - 1;
                     if (ii < irw.count && [irw[ii] isKindOfClass:[NSArray class]]) {
-                        for (NSString *r in irw[ii]) grantOne(r);
+                        for (NSString *r in irw[ii]) SMUGrantRewardString(r, iv);
                         SMULog(@"   -> особая акция: миссия %@ пройдена впервые (№%lu) — награда за миссию %@", iss, (unsigned long)done.count, irw[ii]); nNew++;
                     }
                 }
@@ -3266,13 +3230,12 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                     NSArray *mm = ms[m]; if (![mm isKindOfClass:[NSArray class]] || mm.count < 2) continue;
                     if ((double)done.count >= [mm[0] doubleValue] && ![claimed containsObject:@(m)]) {
                         [claimed addObject:@(m)]; nNew++;
-                        for (NSString *r in ([mm[1] isKindOfClass:[NSArray class]] ? mm[1] : @[])) grantOne(r);
+                        for (NSString *r in ([mm[1] isKindOfClass:[NSArray class]] ? mm[1] : @[])) SMUGrantRewardString(r, iv);
                         SMULog(@"   -> особая акция: веха %lu достигнута (%lu >= %@) — награда %@", (unsigned long)m + 1, (unsigned long)done.count, mm[0], mm[1]);
                     }
                 }
                 [ud setObject:claimed forKey:ck]; [ud synchronize];
                 SMULog(@"   -> особая акция: пройдено миссий в окне %ld: %lu, новых наград: %d", (long)sc, (unsigned long)done.count, nNew);
-                if (processedRewards.count) ex[@"processedRewards"] = processedRewards;
                 int32_t lc = 0, lca = 0;
                 if (nNew && gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) {
                     NSMutableDictionary *doc0 = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
@@ -3298,7 +3261,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 BOOL idHit = NO; for (NSString *k in @[@"event_id", @"eventId", @"EventId", @"id", @"event"]) if (preq[k] && [[NSString stringWithFormat:@"%@", preq[k]] isEqualToString:sid]) idHit = YES;
                 if (idHit || [preq[@"issue"] integerValue] == [it[@"MissionId"] integerValue] || [[NSString stringWithFormat:@"%@", preq[@"mission_id"]] integerValue] == [it[@"MissionId"] integerValue]) { ev = it; evIdx = i; break; }
             }
-            (void)evIdx;
+            NSMutableDictionary *rv = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"success"];
+            if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             NSMutableDictionary *ex = [NSMutableDictionary dictionary];
             if (!ev) { SMULog(@"   -> PostTime_Event: событие не определено (issue=%@) — награды не выдаю", preq[@"issue"]); return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], ex); }
             NSString *unit = ev[@"Unit"] ?: @"", *rule = ev[@"Rule"] ?: @"Sum";
@@ -3320,27 +3284,17 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSMutableArray *claimed = [[ud arrayForKey:ck] mutableCopy] ?: [NSMutableArray array];
             SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
             NSMutableDictionary *iv = [NSMutableDictionary dictionary]; int nNew = 0;
-            NSMutableArray<NSDictionary *> *processedRewards = [NSMutableArray array];
-            void (^grantOne)(NSString *) = ^(NSString *r) {
-                SMUGrantRewardString(r, iv);
-                NSArray *pr = [r componentsSeparatedByString:@":"];
-                if (pr.count == 2) {
-                    NSNumber *amt = @([pr[1] integerValue]);
-                    [processedRewards addObject:@{@"item": pr[0], @"Amount": amt, @"quantity": amt}];
-                }
-            };
             NSArray *ms = [ev[@"Milestones"] isKindOfClass:[NSArray class]] ? ev[@"Milestones"] : @[];
             for (NSUInteger m = 0; m < ms.count; m++) {
                 NSArray *mm = ms[m]; if (![mm isKindOfClass:[NSArray class]] || mm.count < 2) continue;
                 if (prog >= [mm[0] doubleValue] && ![claimed containsObject:@(m)]) {
                     [claimed addObject:@(m)]; nNew++;
-                    for (NSString *r in ([mm[1] isKindOfClass:[NSArray class]] ? mm[1] : @[])) grantOne(r);
+                    for (NSString *r in ([mm[1] isKindOfClass:[NSArray class]] ? mm[1] : @[])) SMUGrantRewardString(r, iv);
                     SMULog(@"   -> акция %@: веха %lu достигнута (%.0f >= %@) — награда %@", ev[@"Key"], (unsigned long)m + 1, prog, mm[0], mm[1]);
                 }
             }
             [ud setObject:claimed forKey:ck]; [ud synchronize];
             SMULog(@"   -> акция %@ (%@/%@): значение забега %.1f (поле %@), прогресс %.1f, новых вех %d", ev[@"Key"], unit, rule, val, usedKey ?: @"НЕ НАЙДЕНО", prog, nNew);
-            if (processedRewards.count) ex[@"processedRewards"] = processedRewards;
             int32_t lc = 0, lca = 0;
             if (gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) {
                 NSMutableDictionary *doc0 = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
