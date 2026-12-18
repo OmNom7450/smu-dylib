@@ -1632,6 +1632,58 @@ static void SMUGrantRewardString(NSString *rw, NSMutableDictionary *iv) {
 
 // ДИАГНОСТИКА акций: список событий менеджера событий игры (вектор по менеджеру+0x120, элементы по 16 байт: указатель на событие + счётчик).
 // Менеджер даёт функция 0x1003d6de0; Id события — строка по событие+0x10. Пишем в лог, сколько событий игра разобрала из ответа GetEvents.
+// ===== Особая акция (SocialMap): привязка ресурсов к текущей главе =====
+// Глава считается так же, как для события в GetEvents: events.json -> Special {Epoch, PeriodDays, Order}; сейчас идёт Order[(недель с Epoch) % N].
+// Файлы: symbiote -> levels_symbiote.dat + strings_symbiote.dat; 2099_1/2/3 -> levels_2099_N.dat + strings_2099.dat.
+// Первая миссия главы и контрольные суммы файлов берутся из special_missions.json (Chapters[глава].First, Levels[глава], Strings[глава|"2099"]).
+static uint32_t SMUCRC32Data(NSData *d) {
+    static uint32_t t[256]; static dispatch_once_t o;
+    dispatch_once(&o, ^{ for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1); t[i] = c; } });
+    uint32_t c = 0xFFFFFFFFu; const uint8_t *p = (const uint8_t *)d.bytes;
+    for (NSUInteger i = 0; i < d.length; i++) c = t[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+// Доступность особой акции: _current_league >= 2 (лига «Experienced», сила команды от 80). Без привязки к Rookie.
+static BOOL SMUSpecialLeagueOK(void) {
+    id bp = gSMUBackup[@"Profile"];
+    return [bp isKindOfClass:[NSDictionary class]] && [bp[@"_current_league"] integerValue] >= 2;
+}
+static NSDictionary *SMUSpecialInfo(void) {
+    NSData *ed = SMULoadResource(@"events.json");
+    id ev = ed ? [NSJSONSerialization JSONObjectWithData:ed options:0 error:nil] : nil;
+    NSDictionary *sp = [ev isKindOfClass:[NSDictionary class]] && [ev[@"Special"] isKindOfClass:[NSDictionary class]] ? ev[@"Special"] : nil;
+    NSArray *ord = [sp[@"Order"] isKindOfClass:[NSArray class]] ? sp[@"Order"] : nil;
+    if (!ord.count) return nil;
+    NSDateFormatter *d2 = [NSDateFormatter new]; d2.dateFormat = @"yyyy-MM-dd"; d2.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; d2.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    NSDate *epd = [d2 dateFromString:sp[@"Epoch"] ?: @"2026-10-19"];
+    double sep = epd ? [epd timeIntervalSince1970] : 1792368000.0, sper = MAX(1, [sp[@"PeriodDays"] integerValue]) * 86400.0;
+    double now = [[NSDate date] timeIntervalSince1970];
+    NSInteger sc = now < sep ? 0 : (NSInteger)floor((now - sep) / sper);
+    NSString *ck = ord[(NSUInteger)(sc % (NSInteger)ord.count)];
+    NSString *lv = [NSString stringWithFormat:@"levels_%@.dat", ck];
+    NSString *st = [ck isEqualToString:@"symbiote"] ? @"strings_symbiote.dat" : @"strings_2099.dat";
+    id first = nil; int64_t wantL = 0, wantS = 0; BOOL hasL = NO, hasS = NO;
+    NSData *md = SMULoadResource(@"special_missions.json");
+    id sm = md ? [NSJSONSerialization JSONObjectWithData:md options:0 error:nil] : nil;
+    if ([sm isKindOfClass:[NSDictionary class]]) {
+        id c1 = [sm[@"Chapters"] isKindOfClass:[NSDictionary class]] ? sm[@"Chapters"][ck] : nil;
+        if ([c1 isKindOfClass:[NSDictionary class]]) first = c1[@"First"];
+        id l1 = [sm[@"Levels"] isKindOfClass:[NSDictionary class]] ? sm[@"Levels"][ck] : nil;
+        id s1 = [sm[@"Strings"] isKindOfClass:[NSDictionary class]] ? sm[@"Strings"][[ck isEqualToString:@"symbiote"] ? @"symbiote" : @"2099"] : nil;
+        if (l1) { wantL = [l1 longLongValue]; hasL = YES; } if (s1) { wantS = [s1 longLongValue]; hasS = YES; }
+    }
+    if (!first) first = [sp[@"Chapters"] isKindOfClass:[NSDictionary class]] ? sp[@"Chapters"][ck] : nil;
+    static NSString *logged;   // подробный отчёт один раз на главу
+    if (!logged || ![logged isEqualToString:ck]) {
+        logged = ck;
+        NSData *ld = SMULoadResource(lv), *sd = SMULoadResource(st);
+        NSString *lc = !ld ? @"ФАЙЛА НЕТ" : !hasL ? @"CRC в манифесте нет" : ((int32_t)SMUCRC32Data(ld) == (int32_t)wantL ? @"CRC совпал" : @"CRC НЕ совпал");
+        NSString *sc2 = !sd ? @"ФАЙЛА НЕТ" : !hasS ? @"CRC в манифесте нет" : ((int32_t)SMUCRC32Data(sd) == (int32_t)wantS ? @"CRC совпал" : @"CRC НЕ совпал");
+        SMULog(@"   -> особая акция: глава %@ (№%ld) → %@ [%@], %@ [%@], первая миссия %@, лига>=2: %@", ck, (long)sc, lv, lc, st, sc2, first ?: @"?", SMUSpecialLeagueOK() ? @"да" : @"нет");
+    }
+    return @{@"key": ck, @"index": @(sc), @"levels": lv, @"strings": st, @"first": first ?: @0};
+}
+
 static void SMUEventsDiag(const char *tag) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     void *(*getEm)(void) = (void *(*)(void))(0x1003d6de0 + slide);
@@ -2207,7 +2259,13 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     NSString *lastNoExt = last.stringByDeletingPathExtension;
     for (NSString *f in SMUKnownFiles()) {
         if ([last isEqualToString:f] || [lastNoExt isEqualToString:f.stringByDeletingPathExtension]) {
-            SMUResponse *r = SMUFileResponse(f);
+            NSString *serve = f;
+            if ([f hasPrefix:@"levels_"] || [f hasPrefix:@"strings_"]) {   // ресурсы особой акции — по текущей главе
+                NSDictionary *si = SMUSpecialInfo();
+                NSString *cur = si[[f hasPrefix:@"levels_"] ? @"levels" : @"strings"];
+                if (cur && ![cur isEqualToString:f]) { SMULog(@"   -> запрошен %@, сейчас глава %@ -> отдаю %@", f, si[@"key"], cur); serve = cur; }
+            }
+            SMUResponse *r = SMUFileResponse(serve);
             if (r) return r;
         }
     }
@@ -2474,7 +2532,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
         NSString *pf = nil;
         if ([lp hasSuffix:@"/portaldata/getgamedata.php"])          pf = @"special_missions.json";
         else if ([lp hasSuffix:@"/portaldata/getevents.php"])       pf = @"events.json";
-        else if ([lp hasSuffix:@"/portaldata/getlocalization.php"]) pf = @"strings_2099.dat";
+        else if ([lp hasSuffix:@"/portaldata/getlocalization.php"]) { NSDictionary *si = SMUSpecialInfo(); pf = si[@"strings"] ?: @"strings_2099.dat"; }
         if (pf) {
             SMULog(@"   -> portal %@ -> %@", lp.lastPathComponent, pf);
             SMUResponse *r = SMUFileResponse(pf);
@@ -2528,7 +2586,9 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         {   // ОСОБАЯ АКЦИЯ (events.json -> Special): многодневная, глава меняется каждые PeriodDays суток по кругу Order; отдельная кнопка «Особая акция».
                             NSDictionary *sp = [ev[@"Special"] isKindOfClass:[NSDictionary class]] ? ev[@"Special"] : nil;
                             NSArray *ord = [sp[@"Order"] isKindOfClass:[NSArray class]] ? sp[@"Order"] : nil;
-                            if (sp && ord.count && ![sp[@"Disabled"] boolValue]) {   // особая акция = тип SocialMap (4): события этого типа игра кладёт в отдельную карту (+0xa8), из неё берётся слот кнопки «Особая акция» (0x1003649e0)
+                            NSInteger spLeague = SMUSpecialLeagueOK() ? 2 : 0;
+                            if (sp && ord.count && ![sp[@"Disabled"] boolValue] && spLeague < 2) SMULog(@"   -> особая акция не выдана: _current_league=%ld (< 2)", (long)spLeague);
+                            if (sp && ord.count && ![sp[@"Disabled"] boolValue] && spLeague >= 2) {   // особая акция = тип SocialMap (4): события этого типа игра кладёт в отдельную карту (+0xa8), из неё берётся слот кнопки «Особая акция» (0x1003649e0)
                                 NSDateFormatter *d2 = [NSDateFormatter new]; d2.dateFormat = @"yyyy-MM-dd"; d2.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; d2.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
                                 NSDate *epd = [d2 dateFromString:sp[@"Epoch"] ?: @"2026-10-19"];
                                 double sep = epd ? [epd timeIntervalSince1970] : 1792368000.0;
@@ -2637,31 +2697,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             return r;
                         }
                         if (loginYears) secs[@"LoginReward"] = loginYears;
-                        {   // «Особая акция» доступна с _current_league >= 2; при лиге < 2 не открываем.
-                            NSMutableDictionary *gss = [secs[@"GameStaticSection"] isKindOfClass:[NSMutableDictionary class]] ? secs[@"GameStaticSection"] : nil;
-                            NSMutableDictionary *ufs = [gss[@"UnlockFeatures"] isKindOfClass:[NSMutableDictionary class]] ? gss[@"UnlockFeatures"] : nil;
-                            if (ufs) {
-                                SMULoadBackupIfNeeded();
-                                NSInteger curLg = 0;
-                                id bp = [gSMUBackup[@"Profile"] isKindOfClass:[NSDictionary class]] ? gSMUBackup[@"Profile"] : nil;
-                                if (bp && bp[@"_current_league"] != nil) {
-                                    curLg = [bp[@"_current_league"] integerValue];
-                                } else {
-                                    id sd = [[SMUProfile shared] startDocumentConsumingMail:NO];
-                                    if ([sd isKindOfClass:[NSDictionary class]] && sd[@"_current_league"] != nil) {
-                                        curLg = [sd[@"_current_league"] integerValue];
-                                    }
-                                }
-                                id origReq = ufs[@"Special Event"];
-                                if (curLg >= 2) {
-                                    ufs[@"Special Event"] = @"Rookie";
-                                    SMULog(@"   -> GetGameData: _current_league=%ld (>=2), UnlockFeatures[Special Event]: %@ -> Rookie", (long)curLg, origReq);
-                                } else {
-                                    ufs[@"Special Event"] = @"_LOCKED_LEAGUE_2_";
-                                    SMULog(@"   -> GetGameData: _current_league=%ld (<2), UnlockFeatures[Special Event] закрыт (было %@)", (long)curLg, origReq);
-                                }
-                            }
-                        }
+                        // «Special Event» в UnlockFeatures оставлен как есть ("Experienced" = _current_league >= 2): без подмены на Rookie.
                         // Версия данных должна совпадать с версией клиента (4.6.0c), иначе игра показывает «Требуется обновиться до последней версии».
                         {
                             NSString *cid = [preq[@"client_id"] isKindOfClass:[NSString class]] ? preq[@"client_id"] : nil;
@@ -3282,12 +3318,16 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
     } else if ([hay containsString:@"event"]) {
         file = @"events.json";
     } else if ([hay containsString:@"string"] || [hay containsString:@"locali"]) {
-        file = [hay containsString:@"symbiote"] ? @"strings_symbiote.dat" : @"strings_2099.dat";
+        file = [SMUSpecialInfo()[@"strings"] copy] ?: ([hay containsString:@"symbiote"] ? @"strings_symbiote.dat" : @"strings_2099.dat");
     } else if ([hay containsString:@"level"]) {
-        if ([hay containsString:@"symbiote"])      file = @"levels_symbiote.dat";
-        else if ([hay containsString:@"2099_2"])   file = @"levels_2099_2.dat";
-        else if ([hay containsString:@"2099_3"])   file = @"levels_2099_3.dat";
-        else                                       file = @"levels_2099_1.dat";
+        // текущая глава особой акции; если её определить нельзя — по имени в запросе (как раньше)
+        file = [SMUSpecialInfo()[@"levels"] copy];
+        if (!file) {
+            if ([hay containsString:@"symbiote"])      file = @"levels_symbiote.dat";
+            else if ([hay containsString:@"2099_2"])   file = @"levels_2099_2.dat";
+            else if ([hay containsString:@"2099_3"])   file = @"levels_2099_3.dat";
+            else                                       file = @"levels_2099_1.dat";
+        }
     } else if ([last containsString:@"start"]) {
         file = @"start.json";
     }
