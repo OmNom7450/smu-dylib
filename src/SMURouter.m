@@ -1713,7 +1713,8 @@ static void SMUEventsDiag(const char *tag) {
         long days = -9999; { uintptr_t vt = 0, fn = 0; if (SMURead(ob, &vt, 8) && vt && SMURead(vt + 0x18, &fn, 8) && fn) {
             __block long dv = 0; long (*cf)(void *) = (long (*)(void *))fn; void *obp = (void *)ob;
             void (^cb)(void) = ^{ dv = cf(obp); }; if ([NSThread isMainThread]) cb(); else dispatch_sync(dispatch_get_main_queue(), cb); days = dv; } }
-        [ids appendFormat:@"%@(тип %u, дней=%ld, ф238=%u, ф239=%u) ", id1 ?: @"?", ty, days, f238, f239];
+        uint64_t tS = 0, tE = 0; SMURead(ob + 0x28, &tS, 8); SMURead(ob + 0x30, &tE, 8);
+        [ids appendFormat:@"%@(тип %u, дней=%ld, ф238=%u, ф239=%u, старт=%llu, конец=%llu) ", id1 ?: @"?", ty, days, f238, f239, (unsigned long long)tS, (unsigned long long)tE];
     }
     {   // внутренний список менеджера +0xb8 (узлы: next=[node], shared_ptr события=[node+0x28]) — из него слот выбирает кандидата
         uintptr_t nd = 0; SMURead(em + 0xb8, &nd, 8); NSMutableString *bl = [NSMutableString string]; int cnt = 0;
