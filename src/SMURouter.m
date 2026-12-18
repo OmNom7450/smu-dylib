@@ -1712,7 +1712,7 @@ static void SMUEventsDiag(const char *tag) {
         // «Дней осталось»: виртуальный метод события +0x18 (0x1003d4ce8) — по нему игра решает, годится ли событие для слота особой акции (>= 1).
         long days = -9999; { uintptr_t vt = 0, fn = 0; if (SMURead(ob, &vt, 8) && vt && SMURead(vt + 0x18, &fn, 8) && fn) {
             __block long dv = 0; long (*cf)(void *) = (long (*)(void *))fn; void *obp = (void *)ob;
-            void (^cb)(void) = ^{ dv = cf(obp); }; if ([NSThread isMainThread]) cb(); else dispatch_sync(dispatch_get_main_queue(), cb); days = dv; } }
+            void (^cb)(void) = ^{ dv = cf(obp); }; if ([NSThread isMainThread]) cb(); else dispatch_sync(dispatch_get_main_queue(), cb); days = dv; SMULog(@"   -> vtable события %@: vt=0x%lx метод+0x18=0x%lx (без слайда)", id1 ?: @"?", (unsigned long)(vt - slide), (unsigned long)(fn - slide)); } }
         uint64_t tS = 0, tE = 0; SMURead(ob + 0x28, &tS, 8); SMURead(ob + 0x30, &tE, 8);
         [ids appendFormat:@"%@(тип %u, дней=%ld, ф238=%u, ф239=%u, старт=%llu, конец=%llu) ", id1 ?: @"?", ty, days, f238, f239, (unsigned long long)tS, (unsigned long long)tE];
     }
