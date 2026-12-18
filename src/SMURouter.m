@@ -3194,6 +3194,57 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             if (preq[@"srequestID"]) rv[@"srequestID"] = @[preq[@"srequestID"]];
             return SMUPortalResponseRaw(rv);
         }
+        if ([lp hasSuffix:@"/infinitemode/posttime_world2099.php"]) {
+            // Забег особой акции (World 2099 / Symbiote World): events.json -> Special. Прогресс = число РАЗНЫХ пройденных миссий (issue) в окне акции.
+            // Milestones [[N,[награды]]…] — награда при N пройденных миссиях; IssueRewards[i] — награда за i-ю впервые пройденную миссию окна.
+            SMULog(@"   -> portal PostTime_World2099: event_id=%@ issue=%@ episodeId=%@ objIndex=%@", preq[@"event_id"], preq[@"issue"], preq[@"episodeId_2099"], preq[@"objIndex"]);
+            NSDictionary *spx = nil; double sep = 0, sper = 0;
+            { NSData *evd = SMULoadResource(@"events.json"); id evj = evd ? [NSJSONSerialization JSONObjectWithData:evd options:0 error:nil] : nil;
+              if ([evj isKindOfClass:[NSDictionary class]] && [evj[@"Special"] isKindOfClass:[NSDictionary class]]) spx = evj[@"Special"]; }
+            NSMutableDictionary *ex = [NSMutableDictionary dictionary];
+            if (spx && [preq[@"issue"] integerValue] > 0 && [[NSString stringWithFormat:@"%@", preq[@"event_id"] ?: @""] integerValue] >= [spx[@"FirstId"] integerValue] && ![spx[@"Disabled"] boolValue]) {
+                NSDateFormatter *dfs = [NSDateFormatter new]; dfs.dateFormat = @"yyyy-MM-dd"; dfs.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; dfs.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+                sep = [[dfs dateFromString:spx[@"Epoch"] ?: @"2026-10-19"] timeIntervalSince1970]; sper = MAX(1, [spx[@"PeriodDays"] integerValue]) * 86400.0;
+                const double nw = [[NSDate date] timeIntervalSince1970];
+                NSInteger sc = nw < sep ? 0 : (NSInteger)floor((nw - sep) / sper);
+                NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+                // Смена окна — прогресс прошлых окон сбрасывается.
+                for (NSString *uk in [[ud dictionaryRepresentation] allKeys]) if ([uk hasPrefix:@"smu_spm_"] && ![uk hasSuffix:[NSString stringWithFormat:@"_%ld", (long)sc]]) [ud removeObjectForKey:uk];
+                NSString *mk = [NSString stringWithFormat:@"smu_spm_done_%ld", (long)sc], *ck = [NSString stringWithFormat:@"smu_spm_claimed_%ld", (long)sc];
+                NSMutableArray *done = [[ud arrayForKey:mk] mutableCopy] ?: [NSMutableArray array];
+                NSNumber *iss = @([preq[@"issue"] integerValue]);
+                NSMutableDictionary *iv = [NSMutableDictionary dictionary]; int nNew = 0;
+                SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
+                if (![done containsObject:iss]) {
+                    [done addObject:iss]; [ud setObject:done forKey:mk];
+                    NSArray *irw = [spx[@"IssueRewards"] isKindOfClass:[NSArray class]] ? spx[@"IssueRewards"] : @[];
+                    NSUInteger ii = done.count - 1;
+                    if (ii < irw.count && [irw[ii] isKindOfClass:[NSArray class]]) {
+                        for (NSString *r in irw[ii]) SMUGrantRewardString(r, iv);
+                        SMULog(@"   -> особая акция: миссия %@ пройдена впервые (№%lu) — награда за миссию %@", iss, (unsigned long)done.count, irw[ii]); nNew++;
+                    }
+                }
+                NSMutableArray *claimed = [[ud arrayForKey:ck] mutableCopy] ?: [NSMutableArray array];
+                NSArray *ms = [spx[@"Milestones"] isKindOfClass:[NSArray class]] ? spx[@"Milestones"] : @[];
+                for (NSUInteger m = 0; m < ms.count; m++) {
+                    NSArray *mm = ms[m]; if (![mm isKindOfClass:[NSArray class]] || mm.count < 2) continue;
+                    if ((double)done.count >= [mm[0] doubleValue] && ![claimed containsObject:@(m)]) {
+                        [claimed addObject:@(m)]; nNew++;
+                        for (NSString *r in ([mm[1] isKindOfClass:[NSArray class]] ? mm[1] : @[])) SMUGrantRewardString(r, iv);
+                        SMULog(@"   -> особая акция: веха %lu достигнута (%lu >= %@) — награда %@", (unsigned long)m + 1, (unsigned long)done.count, mm[0], mm[1]);
+                    }
+                }
+                [ud setObject:claimed forKey:ck]; [ud synchronize];
+                SMULog(@"   -> особая акция: пройдено миссий в окне %ld: %lu, новых наград: %d", (long)sc, (unsigned long)done.count, nNew);
+                int32_t lc = 0, lca = 0;
+                if (nNew && gCoinAddr && SMURead(gCoinAddr, &lc, 4) && SMURead(gCoinAddr - 4, &lca, 4)) {
+                    NSMutableDictionary *doc0 = [[[SMUProfile shared] startDocumentConsumingMail:NO] mutableCopy];
+                    NSMutableDictionary *iv2 = [doc0[@"inventory"] isKindOfClass:[NSDictionary class]] ? [doc0[@"inventory"] mutableCopy] : [NSMutableDictionary dictionary];
+                    iv2[@"coins"] = @(lc); iv2[@"cash"] = @(lca); ex[@"inventory"] = iv2;
+                }
+            }
+            return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], ex);
+        }
         if ([lp hasSuffix:@"/infinitemode/posttime_event.php"]) {
             // Конец забега в акции: считаем прогресс по показателю события (Unit/Rule из events.json) и выдаём награды новых вех (Pool[].Milestones).
             SMULog(@"   -> portal PostTime_Event: параметры=%@", preq);
