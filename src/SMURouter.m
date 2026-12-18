@@ -3242,7 +3242,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 NSArray *ms = [spx[@"Milestones"] isKindOfClass:[NSArray class]] ? spx[@"Milestones"] : @[];
                 for (NSUInteger m = 0; m < ms.count; m++) {
                     NSArray *mm = ms[m]; if (![mm isKindOfClass:[NSArray class]] || mm.count < 2) continue;
-                    if ((double)done.count >= [mm[0] doubleValue] && ![claimed containsObject:@(m)]) {
+                    NSInteger epiReach = [preq[@"episodeId_2099"] respondsToSelector:@selector(integerValue)] ? [preq[@"episodeId_2099"] integerValue] + 1 : 0; // карта линейная: эпизод (с 0) + 1 = № пройденной миссии
+                    if ((double)MAX((NSInteger)done.count, epiReach) >= [mm[0] doubleValue] && ![claimed containsObject:@(m)]) {
                         [claimed addObject:@(m)]; nNew++;
                         for (NSString *r in ([mm[1] isKindOfClass:[NSArray class]] ? mm[1] : @[])) SMUGrantRewardString(r, iv);
                         SMULog(@"   -> особая акция: веха %lu достигнута (%lu >= %@) — награда %@", (unsigned long)m + 1, (unsigned long)done.count, mm[0], mm[1]);
