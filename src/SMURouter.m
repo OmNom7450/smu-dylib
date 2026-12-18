@@ -2634,7 +2634,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                                            @"Progression": @{@"Unit": @"Missions", @"Leagues": @[dl]}}];
                                     }
                                 }
-                                (void)multi; NSDictionary *mev = @{@"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"SocialMap", @"GatchaName": ck2, @"LocalizationId": ck2,
+                                (void)multi; NSDictionary *mev = @{@"active": @YES, @"locked": @NO, @"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"SocialMap", @"GatchaName": ck2, @"LocalizationId": ck2,
                                                                     @"BannerImage": sp[@"Banner"] ?: @"", @"Countries": @"", @"MinSpiderPower": @0, @"MaxSpiderPower": @99999999, @"Priority": @0},
                                                       @"Addition": ad2,
                                                       @"DefaultTexts": @{@"Title": title, @"BannerText": title, @"BriefDesc": title, @"DialogText": title, @"ProgRwdTitle": @"Milestone rewards", @"RulesDesc": title, @"ObjTitle": title, @"ObjDesc": title},

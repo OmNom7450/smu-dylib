@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r91 (диагностика: vtable события) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r92 (особая акция: active=true, locked=false) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();
