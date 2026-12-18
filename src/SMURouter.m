@@ -1645,8 +1645,18 @@ static uint32_t SMUCRC32Data(NSData *d) {
 }
 // Доступность особой акции: _current_league >= 2 (лига «Experienced», сила команды от 80). Без привязки к Rookie.
 static BOOL SMUSpecialLeagueOK(void) {
+    // Лига = max(живая лига игры [profile+0x334], копия профиля _current_league): копия обновляется только при RankUp и может отставать.
     id bp = gSMUBackup[@"Profile"];
-    return [bp isKindOfClass:[NSDictionary class]] && [bp[@"_current_league"] integerValue] >= 2;
+    NSInteger bk = [bp isKindOfClass:[NSDictionary class]] ? [bp[@"_current_league"] integerValue] : 0, live = -1;
+    {
+        typedef struct { uint64_t a, b, c; } SMULgBig2;
+        SMULgBig2 (*getSp)(void) = (SMULgBig2 (*)(void))(0x10017d4b0 + _dyld_get_image_vmaddr_slide(0));
+        uintptr_t root = (uintptr_t)getSp().a, prof = 0; int32_t cur = -1;
+        if (root && SMURead(root + 0x960, &prof, 8) && prof && SMURead(prof + 0x334, &cur, 4) && cur >= 0 && cur < 32) live = cur;
+    }
+    static NSInteger lastB = -99, lastL = -99;
+    if (bk != lastB || live != lastL) { lastB = bk; lastL = live; SMULog(@"   -> лига для особой акции: в игре=%ld (-1 = не прочитана), в копии профиля=%ld, нужно >= 2", (long)live, (long)bk); }
+    return MAX(bk, live) >= 2;
 }
 static NSDictionary *SMUSpecialInfo(void) {
     NSData *ed = SMULoadResource(@"events.json");
@@ -2587,7 +2597,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             NSDictionary *sp = [ev[@"Special"] isKindOfClass:[NSDictionary class]] ? ev[@"Special"] : nil;
                             NSArray *ord = [sp[@"Order"] isKindOfClass:[NSArray class]] ? sp[@"Order"] : nil;
                             NSInteger spLeague = SMUSpecialLeagueOK() ? 2 : 0;
-                            if (sp && ord.count && ![sp[@"Disabled"] boolValue] && spLeague < 2) SMULog(@"   -> особая акция не выдана: _current_league=%ld (< 2)", (long)spLeague);
+                            if (sp && ord.count && ![sp[@"Disabled"] boolValue] && spLeague < 2) SMULog(@"   -> особая акция не выдана: лига < 2 (см. строку «лига для особой акции»)");
                             if (sp && ord.count && ![sp[@"Disabled"] boolValue] && spLeague >= 2) {   // особая акция = тип SocialMap (4): события этого типа игра кладёт в отдельную карту (+0xa8), из неё берётся слот кнопки «Особая акция» (0x1003649e0)
                                 NSDateFormatter *d2 = [NSDateFormatter new]; d2.dateFormat = @"yyyy-MM-dd"; d2.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; d2.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
                                 NSDate *epd = [d2 dateFromString:sp[@"Epoch"] ?: @"2026-10-19"];
