@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r93 (особая акция: награды Milestones и IssueRewards) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r94 (особая акция: Награды выпуска по медалькам) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();

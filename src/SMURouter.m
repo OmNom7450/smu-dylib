@@ -2634,7 +2634,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                                            @"Progression": @{@"Unit": @"Missions", @"Leagues": @[dl]}}];
                                     }
                                 }
-                                (void)multi; NSDictionary *mev = @{@"active": @YES, @"locked": @NO, @"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"SocialMap", @"GatchaName": ck2, @"LocalizationId": ck2,
+                                (void)multi; NSDictionary *mev = @{@"active": @YES, @"locked": @NO, @"SocialEventData": @{@"issue_rewards": ([sp[@"IssueRewards"] isKindOfClass:[NSArray class]] ? sp[@"IssueRewards"] : @[]), @"milestone_reward": @[], @"episodes": @[], @"special_episodes": @[]}, @"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"SocialMap", @"GatchaName": ck2, @"LocalizationId": ck2,
                                                                     @"BannerImage": sp[@"Banner"] ?: @"", @"Countries": @"", @"MinSpiderPower": @0, @"MaxSpiderPower": @99999999, @"Priority": @0},
                                                       @"Addition": ad2,
                                                       @"DefaultTexts": @{@"Title": title, @"BannerText": title, @"BriefDesc": title, @"DialogText": title, @"ProgRwdTitle": @"Milestone rewards", @"RulesDesc": title, @"ObjTitle": title, @"ObjDesc": title},
@@ -3215,14 +3215,28 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 NSNumber *iss = @([preq[@"issue"] integerValue]);
                 NSMutableDictionary *iv = [NSMutableDictionary dictionary]; int nNew = 0;
                 SMULoadBackupIfNeeded(); SMUAddCurrency(YES, 0);
-                if (![done containsObject:iss]) {
-                    [done addObject:iss]; [ud setObject:done forKey:mk];
+                if (![done containsObject:iss]) { [done addObject:iss]; [ud setObject:done forKey:mk]; }
+                // «Награды выпуска» (3 медальки): IssueRewards[k-1] выдаётся, когда k-я медалька (цель k) получена во ВСЕХ миссиях главы (100%).
+                {
+                    NSString *ok = [NSString stringWithFormat:@"smu_spm_obj_%ld", (long)sc], *rk = [NSString stringWithFormat:@"smu_spm_irw_%ld", (long)sc];
+                    NSMutableDictionary *od = [[ud dictionaryForKey:ok] mutableCopy] ?: [NSMutableDictionary dictionary];
+                    NSMutableArray *have = [od[iss.stringValue] mutableCopy] ?: [NSMutableArray array];
+                    if ([preq[@"objIndex"] isKindOfClass:[NSArray class]]) for (id oi in preq[@"objIndex"]) if (![have containsObject:oi]) [have addObject:oi];
+                    od[iss.stringValue] = have; [ud setObject:od forKey:ok];
+                    NSInteger total = 16; { NSData *smd = SMULoadResource(@"special_missions.json"); id smj = smd ? [NSJSONSerialization JSONObjectWithData:smd options:0 error:nil] : nil;
+                        if ([smj isKindOfClass:[NSDictionary class]] && [smj[@"Objectives"] isKindOfClass:[NSDictionary class]]) { NSMutableSet *tp = [NSMutableSet set]; for (NSString *kk in smj[@"Objectives"]) { id t = smj[@"Objectives"][kk][@"Template"]; if (t) [tp addObject:t]; } if (tp.count) total = (NSInteger)tp.count; } }
+                    NSMutableArray *irc = [[ud arrayForKey:rk] mutableCopy] ?: [NSMutableArray array];
                     NSArray *irw = [spx[@"IssueRewards"] isKindOfClass:[NSArray class]] ? spx[@"IssueRewards"] : @[];
-                    NSUInteger ii = done.count - 1;
-                    if (ii < irw.count && [irw[ii] isKindOfClass:[NSArray class]]) {
-                        for (NSString *r in irw[ii]) SMUGrantRewardString(r, iv);
-                        SMULog(@"   -> особая акция: миссия %@ пройдена впервые (№%lu) — награда за миссию %@", iss, (unsigned long)done.count, irw[ii]); nNew++;
+                    for (NSUInteger k = 0; k < irw.count && k < 3; k++) {
+                        NSInteger cnt = 0; for (NSString *mid in od) if ([od[mid] containsObject:@(k + 1)]) cnt++;
+                        if (cnt >= total && ![irc containsObject:@(k)] && [irw[k] isKindOfClass:[NSArray class]]) {
+                            [irc addObject:@(k)]; nNew++;
+                            for (NSString *r in irw[k]) SMUGrantRewardString(r, iv);
+                            SMULog(@"   -> особая акция: медалька %lu выполнена во всех %ld миссиях (100%%) — награда выпуска %@", (unsigned long)k + 1, (long)total, irw[k]);
+                        }
                     }
+                    [ud setObject:irc forKey:rk];
+                    SMULog(@"   -> особая акция: медальки по миссиям %@", od);
                 }
                 NSMutableArray *claimed = [[ud arrayForKey:ck] mutableCopy] ?: [NSMutableArray array];
                 NSArray *ms = [spx[@"Milestones"] isKindOfClass:[NSArray class]] ? spx[@"Milestones"] : @[];
