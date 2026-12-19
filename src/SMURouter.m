@@ -30,6 +30,18 @@ static void SMUCrashHandler(int sig, siginfo_t *info, void *uctx) {
     if (gCrashFd >= 0) fsync(gCrashFd);
     signal(sig, SIG_DFL); raise(sig);
 }
+static NSUncaughtExceptionHandler *gSMUPrevExcHandler = NULL;
+// Необработанное NSException: пишем имя, причину и адреса возврата (минус слайд) в smu_crash.txt — по ним видно, что именно бросило исключение.
+static void SMUExceptionHandler(NSException *e) {
+    @try {
+        NSMutableString *t = [NSMutableString stringWithFormat:@"EXCEPTION %@: %@\n", e.name, e.reason];
+        intptr_t sl = _dyld_get_image_vmaddr_slide(0);
+        for (NSNumber *a in e.callStackReturnAddresses) [t appendFormat:@"  ret 0x%lx (static 0x%lx)\n", (unsigned long)a.unsignedLongLongValue, (unsigned long)((intptr_t)a.unsignedLongLongValue - sl)];
+        NSData *d = [t dataUsingEncoding:NSUTF8StringEncoding];
+        if (gCrashFd >= 0) { write(gCrashFd, d.bytes, d.length); fsync(gCrashFd); }
+    } @catch (...) {}
+    if (gSMUPrevExcHandler) gSMUPrevExcHandler(e);
+}
 static NSString *SMUCrashPath(void) {
     NSString *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     return [d stringByAppendingPathComponent:@"smu_crash.txt"];
@@ -39,6 +51,7 @@ __attribute__((constructor)) static void SMUInstallCrashHandler(void) {
         gCrashFd = open(SMUCrashPath().fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
     }
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = SMUCrashHandler; sa.sa_flags = SA_SIGINFO; sigemptyset(&sa.sa_mask);
+    gSMUPrevExcHandler = NSGetUncaughtExceptionHandler(); NSSetUncaughtExceptionHandler(&SMUExceptionHandler);
     int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGTRAP};
     for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
 }
