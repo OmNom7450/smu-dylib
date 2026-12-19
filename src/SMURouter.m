@@ -12,6 +12,7 @@ static SMUResponse *SMUJSONResponse(id obj);  // определена ниже
 // Обработчик SIGSEGV/SIGBUS/SIGILL/SIGABRT пишет в Documents/smu_crash.txt адреса (за вычетом слайда основного образа, т.е. как в
 // дизассемблере 0x1xxxxxxxx) и копирует их в smu_mock.log при следующем запуске. Так причина вылета видна без отчёта .ips.
 #import <signal.h>
+#import <dlfcn.h>
 #import <unistd.h>
 #import <fcntl.h>
 #import <execinfo.h>
@@ -43,11 +44,10 @@ static void SMUExceptionHandler(NSException *e) {
     if (gSMUPrevExcHandler) gSMUPrevExcHandler(e);
 }
 // C++ terminate (игра бросает C++-исключение, которое никто не ловит -> abort): пишем тип исключения в smu_crash.txt.
-extern void *__cxa_current_exception_type(void);
-extern void *_ZSt13set_terminatePFvvE(void (*)(void));
 static void (*gSMUPrevTerminate)(void) = NULL;
 static void SMUTerminateHandler(void) {
-    void *ti = __cxa_current_exception_type();
+    void *(*cur)(void) = (void *(*)(void))dlsym(RTLD_DEFAULT, "__cxa_current_exception_type");
+    void *ti = cur ? cur() : NULL;
     const char *nm = ti ? *(const char **)((char *)ti + 8) : "(нет активного C++ исключения)";
     char b[300]; int n = snprintf(b, sizeof b, "TERMINATE: C++ exception type=%s\n", nm);
     if (gCrashFd >= 0) { write(gCrashFd, b, n); fsync(gCrashFd); }
@@ -62,7 +62,7 @@ __attribute__((constructor)) static void SMUInstallCrashHandler(void) {
         gCrashFd = open(SMUCrashPath().fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
     }
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = SMUCrashHandler; sa.sa_flags = SA_SIGINFO; sigemptyset(&sa.sa_mask);
-    gSMUPrevTerminate = (void (*)(void))_ZSt13set_terminatePFvvE(SMUTerminateHandler);
+    { void *(*sett)(void (*)(void)) = (void *(*)(void (*)(void)))dlsym(RTLD_DEFAULT, "_ZSt13set_terminatePFvvE"); if (sett) gSMUPrevTerminate = (void (*)(void))sett(SMUTerminateHandler); }
     gSMUPrevExcHandler = NSGetUncaughtExceptionHandler(); NSSetUncaughtExceptionHandler(&SMUExceptionHandler);
     int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGTRAP};
     for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
