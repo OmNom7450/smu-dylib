@@ -2634,7 +2634,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                                            @"Progression": @{@"Unit": @"Missions", @"Leagues": @[dl]}}];
                                     }
                                 }
-                                (void)multi; NSDictionary *mev = @{@"active": @YES, @"locked": @NO, @"SocialEventData": @{@"issue_rewards": ([sp[@"IssueRewards"] isKindOfClass:[NSArray class]] ? sp[@"IssueRewards"] : @[]), @"milestone_reward": ^NSArray *{ NSMutableArray *mr = [NSMutableArray array]; for (NSDictionary *m in msList(sp[@"Milestones"])) [mr addObject:@{@"episode": @([m[@"Amount"] integerValue]), @"reward": m[@"Reward"] ?: @[], @"reward1": @[]}]; return mr; }(), @"episodes": @[], @"special_episodes": @[]}, @"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"SocialMap", @"GatchaName": ck2, @"LocalizationId": ck2,
+                                (void)multi; NSDictionary *mev = @{@"active": @YES, @"locked": @NO, @"SocialEventData": @{@"issue_rewards": ([sp[@"IssueRewards"] isKindOfClass:[NSArray class]] ? sp[@"IssueRewards"] : @[]), @"milestone_reward": ^NSArray *{ NSMutableArray *mr = [NSMutableArray array]; for (NSDictionary *m in msList(sp[@"Milestones"])) [mr addObject:@{@"episode": @([m[@"Amount"] integerValue]), @"reward": m[@"Reward"] ?: @[], @"reward1": @[]}]; return mr; }(), @"episodes": ^NSArray *{ NSMutableArray *ea = [NSMutableArray array]; NSInteger f0 = [[SMUSpecialInfo()[@"first"] description] integerValue]; if (f0 > 0) for (NSInteger q = 0; q < 16; q++) [ea addObject:@(f0 + q)]; return ea; }(), @"special_episodes": ^NSArray *{ NSMutableArray *sa = [NSMutableArray array]; for (id mm in ([sp[@"Milestones"] isKindOfClass:[NSArray class]] ? sp[@"Milestones"] : @[])) if ([mm isKindOfClass:[NSArray class]] && [mm count]) [sa addObject:@([mm[0] integerValue])]; return sa; }()}, @"General": @{@"Id": [NSString stringWithFormat:@"%ld", (long)([sp[@"FirstId"] integerValue] + sc)], @"StartDate": sd2, @"EndDate": ed2, @"Name": @"SocialMap", @"GatchaName": ck2, @"LocalizationId": ck2,
                                                                     @"BannerImage": sp[@"Banner"] ?: @"", @"Countries": @"", @"MinSpiderPower": @0, @"MaxSpiderPower": @99999999, @"Priority": @0},
                                                       @"Addition": ad2,
                                                       @"DefaultTexts": @{@"Title": title, @"BannerText": title, @"BriefDesc": title, @"DialogText": title, @"ProgRwdTitle": @"Milestone rewards", @"RulesDesc": title, @"ObjTitle": title, @"ObjDesc": title},
@@ -3201,7 +3201,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSDictionary *spx = nil; double sep = 0, sper = 0;
             { NSData *evd = SMULoadResource(@"events.json"); id evj = evd ? [NSJSONSerialization JSONObjectWithData:evd options:0 error:nil] : nil;
               if ([evj isKindOfClass:[NSDictionary class]] && [evj[@"Special"] isKindOfClass:[NSDictionary class]]) spx = evj[@"Special"]; }
-            NSMutableDictionary *ex = [NSMutableDictionary dictionary]; NSMutableArray *procRw = [NSMutableArray array];
+            NSMutableDictionary *ex = [NSMutableDictionary dictionary]; NSMutableArray *procRw = [NSMutableArray array]; NSInteger msEpisode = -1;
             if (spx && [preq[@"issue"] integerValue] > 0 && [[NSString stringWithFormat:@"%@", preq[@"event_id"] ?: @""] integerValue] >= [spx[@"FirstId"] integerValue] && ![spx[@"Disabled"] boolValue]) {
                 NSDateFormatter *dfs = [NSDateFormatter new]; dfs.dateFormat = @"yyyy-MM-dd"; dfs.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; dfs.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
                 sep = [[dfs dateFromString:spx[@"Epoch"] ?: @"2026-10-19"] timeIntervalSince1970]; sper = MAX(1, [spx[@"PeriodDays"] integerValue]) * 86400.0;
@@ -3242,7 +3242,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 NSArray *ms = [spx[@"Milestones"] isKindOfClass:[NSArray class]] ? spx[@"Milestones"] : @[];
                 for (NSUInteger m = 0; m < ms.count; m++) {
                     NSArray *mm = ms[m]; if (![mm isKindOfClass:[NSArray class]] || mm.count < 2) continue;
-                    NSInteger epiReach = [preq[@"episodeId_2099"] respondsToSelector:@selector(integerValue)] ? [preq[@"episodeId_2099"] integerValue] + 1 : 0; // карта линейная: эпизод (с 0) + 1 = № пройденной миссии
+                    NSInteger epiReach = [preq[@"episodeId_2099"] respondsToSelector:@selector(integerValue)] ? [preq[@"episodeId_2099"] integerValue] : 0; // номер узла карты, как у игры (с 0): веха N открывается на узле N
                     if ((double)MAX((NSInteger)done.count, epiReach) >= [mm[0] doubleValue] && ![claimed containsObject:@(m)]) {
                         [claimed addObject:@(m)]; nNew++;
                         for (NSString *r in ([mm[1] isKindOfClass:[NSArray class]] ? mm[1] : @[])) SMUGrantRewardString(r, iv);
@@ -3252,6 +3252,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             NSNumber *am = pp.count > 1 ? @([pp[1] integerValue]) : @1;
                             [procRw addObject:@{@"item": pp[0], @"Amount": am, @"quantity": am}];
                         }
+                        msEpisode = [mm[0] integerValue];
                         SMULog(@"   -> особая акция: веха %lu достигнута (%lu >= %@) — награда %@", (unsigned long)m + 1, (unsigned long)done.count, mm[0], mm[1]);
                     }
                 }
@@ -3267,7 +3268,14 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             SMULog(@"   -> [диагностика r98] ПОЛНЫЙ запрос PostTime_World2099: %@", preq);
             { NSDictionary *dd = [[SMUProfile shared] startDocumentConsumingMail:NO]; NSMutableDictionary *dx = [dd mutableCopy] ?: [NSMutableDictionary dictionary]; [dx addEntriesFromDictionary:ex];
               SMULog(@"   -> [диагностика r98] ключи ответа: %@; extra=%@", [[dx allKeys] sortedArrayUsingSelector:@selector(compare:)], ex); }
-            if (procRw.count) { ex[@"processedRewards"] = procRw; SMULog(@"   -> особая акция: processedRewards в ответе: %@", procRw); }
+            if (procRw.count) {
+                // Обработчик ответа игры (0x10058fb8c): берёт из ответа "episodeId_2099" (строкой), "objIndex", "mission_type" и "progression_rewards";
+                // если эпизод есть среди milestone_reward события — открывает окно «S.H.I.E.L.D. BRIEFCASE OPENED!» (0x100520b48) со списком наград.
+                ex[@"episodeId_2099"] = [NSString stringWithFormat:@"%ld", (long)msEpisode];
+                if (preq[@"objIndex"]) ex[@"objIndex"] = preq[@"objIndex"];
+                if (preq[@"mission_type"]) ex[@"mission_type"] = preq[@"mission_type"];
+                ex[@"progression_rewards"] = procRw;
+                SMULog(@"   -> особая акция: дипломат (эпизод %ld): progression_rewards в ответе: %@", (long)msEpisode, procRw); }
             return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], ex);
         }
         if ([lp hasSuffix:@"/infinitemode/posttime_event.php"]) {
