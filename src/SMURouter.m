@@ -2686,6 +2686,15 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         [years addObject:@{@"Year": @(Y), @"Monthes": ms}];
                     }
                     bb[@"LoginReward"] = years; loginYears = years;
+                    { // Контрольные суммы ресурсов: Base.Levels/Base.Strings должны соответствовать ТЕКУЩЕЙ главе, иначе игра держит файлы прошлой акции (смена «не до конца»).
+                      NSDictionary *sinfo = SMUSpecialInfo(); NSString *sck = sinfo[@"key"];
+                      if (sck.length && [bb[@"Levels"] isKindOfClass:[NSDictionary class]] && [bb[@"Strings"] isKindOfClass:[NSDictionary class]]) {
+                          id lc = bb[@"Levels"][sck], sc2 = bb[@"Strings"][[sck isEqualToString:@"symbiote"] ? @"symbiote" : @"2099"];
+                          NSMutableDictionary *bs = [bb[@"Base"] isKindOfClass:[NSDictionary class]] ? [bb[@"Base"] mutableCopy] : [NSMutableDictionary dictionary];
+                          if (lc) bs[@"Levels"] = lc; if (sc2) bs[@"Strings"] = sc2;
+                          bb[@"Base"] = bs;
+                          SMULog(@"   -> GetGameData: Base.Levels=%@ Base.Strings=%@ (глава %@)", lc, sc2, sck);
+                      } }
                     NSData *o2 = [NSJSONSerialization dataWithJSONObject:bb options:0 error:nil];
                     if (o2) { r.body = o2; SMULog(@"   -> GetGameData: LoginReward для %ld-%ld годов (по DailyBonus.json)", (long)(yy - 1), (long)(yy + 1)); }
                 }
