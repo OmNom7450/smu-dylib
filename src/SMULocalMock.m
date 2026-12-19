@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r103 (Base.Levels/Strings по текущей главе) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r104 (Base CRC по главе — выкл. по умолчанию) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();

@@ -2688,7 +2688,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                     bb[@"LoginReward"] = years; loginYears = years;
                     { // Контрольные суммы ресурсов: Base.Levels/Base.Strings должны соответствовать ТЕКУЩЕЙ главе, иначе игра держит файлы прошлой акции (смена «не до конца»).
                       NSDictionary *sinfo = SMUSpecialInfo(); NSString *sck = sinfo[@"key"];
-                      if (sck.length && [bb[@"Levels"] isKindOfClass:[NSDictionary class]] && [bb[@"Strings"] isKindOfClass:[NSDictionary class]]) {
+                      id bcf = SMUConfig()[@"base_crc_by_chapter"]; // по умолчанию ВЫКЛ (r104): включается "base_crc_by_chapter": true в smu_mock.json
+                      if ([bcf isKindOfClass:[NSNumber class]] && [bcf boolValue] && sck.length && [bb[@"Levels"] isKindOfClass:[NSDictionary class]] && [bb[@"Strings"] isKindOfClass:[NSDictionary class]]) {
                           id lc = bb[@"Levels"][sck], sc2 = bb[@"Strings"][[sck isEqualToString:@"symbiote"] ? @"symbiote" : @"2099"];
                           NSMutableDictionary *bs = [bb[@"Base"] isKindOfClass:[NSDictionary class]] ? [bb[@"Base"] mutableCopy] : [NSMutableDictionary dictionary];
                           if (lc) bs[@"Levels"] = lc; if (sc2) bs[@"Strings"] = sc2;
