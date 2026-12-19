@@ -3201,7 +3201,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             NSDictionary *spx = nil; double sep = 0, sper = 0;
             { NSData *evd = SMULoadResource(@"events.json"); id evj = evd ? [NSJSONSerialization JSONObjectWithData:evd options:0 error:nil] : nil;
               if ([evj isKindOfClass:[NSDictionary class]] && [evj[@"Special"] isKindOfClass:[NSDictionary class]]) spx = evj[@"Special"]; }
-            NSMutableDictionary *ex = [NSMutableDictionary dictionary];
+            NSMutableDictionary *ex = [NSMutableDictionary dictionary]; NSMutableArray *procRw = [NSMutableArray array];
             if (spx && [preq[@"issue"] integerValue] > 0 && [[NSString stringWithFormat:@"%@", preq[@"event_id"] ?: @""] integerValue] >= [spx[@"FirstId"] integerValue] && ![spx[@"Disabled"] boolValue]) {
                 NSDateFormatter *dfs = [NSDateFormatter new]; dfs.dateFormat = @"yyyy-MM-dd"; dfs.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; dfs.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
                 sep = [[dfs dateFromString:spx[@"Epoch"] ?: @"2026-10-19"] timeIntervalSince1970]; sper = MAX(1, [spx[@"PeriodDays"] integerValue]) * 86400.0;
@@ -3246,6 +3246,12 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                     if ((double)MAX((NSInteger)done.count, epiReach) >= [mm[0] doubleValue] && ![claimed containsObject:@(m)]) {
                         [claimed addObject:@(m)]; nNew++;
                         for (NSString *r in ([mm[1] isKindOfClass:[NSArray class]] ? mm[1] : @[])) SMUGrantRewardString(r, iv);
+                        // Опыт r99: награда дипломата также отдаётся в ответе как "processedRewards" [{item,Amount}] — игра показывает такие награды (как OpenPortal) и может открыть дипломат.
+                        for (NSString *r in ([mm[1] isKindOfClass:[NSArray class]] ? mm[1] : @[])) {
+                            NSArray *pp = [r componentsSeparatedByString:@":"]; if (!pp.count || ![pp[0] length]) continue;
+                            NSNumber *am = pp.count > 1 ? @([pp[1] integerValue]) : @1;
+                            [procRw addObject:@{@"item": pp[0], @"Amount": am, @"quantity": am}];
+                        }
                         SMULog(@"   -> особая акция: веха %lu достигнута (%lu >= %@) — награда %@", (unsigned long)m + 1, (unsigned long)done.count, mm[0], mm[1]);
                     }
                 }
@@ -3261,6 +3267,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
             SMULog(@"   -> [диагностика r98] ПОЛНЫЙ запрос PostTime_World2099: %@", preq);
             { NSDictionary *dd = [[SMUProfile shared] startDocumentConsumingMail:NO]; NSMutableDictionary *dx = [dd mutableCopy] ?: [NSMutableDictionary dictionary]; [dx addEntriesFromDictionary:ex];
               SMULog(@"   -> [диагностика r98] ключи ответа: %@; extra=%@", [[dx allKeys] sortedArrayUsingSelector:@selector(compare:)], ex); }
+            if (procRw.count) { ex[@"processedRewards"] = procRw; SMULog(@"   -> особая акция: processedRewards в ответе: %@", procRw); }
             return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], ex);
         }
         if ([lp hasSuffix:@"/infinitemode/posttime_event.php"]) {
