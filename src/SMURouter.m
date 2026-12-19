@@ -42,6 +42,17 @@ static void SMUExceptionHandler(NSException *e) {
     } @catch (...) {}
     if (gSMUPrevExcHandler) gSMUPrevExcHandler(e);
 }
+// C++ terminate (игра бросает C++-исключение, которое никто не ловит -> abort): пишем тип исключения в smu_crash.txt.
+extern void *__cxa_current_exception_type(void);
+extern void *_ZSt13set_terminatePFvvE(void (*)(void));
+static void (*gSMUPrevTerminate)(void) = NULL;
+static void SMUTerminateHandler(void) {
+    void *ti = __cxa_current_exception_type();
+    const char *nm = ti ? *(const char **)((char *)ti + 8) : "(нет активного C++ исключения)";
+    char b[300]; int n = snprintf(b, sizeof b, "TERMINATE: C++ exception type=%s\n", nm);
+    if (gCrashFd >= 0) { write(gCrashFd, b, n); fsync(gCrashFd); }
+    if (gSMUPrevTerminate) gSMUPrevTerminate(); else abort();
+}
 static NSString *SMUCrashPath(void) {
     NSString *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     return [d stringByAppendingPathComponent:@"smu_crash.txt"];
@@ -51,6 +62,7 @@ __attribute__((constructor)) static void SMUInstallCrashHandler(void) {
         gCrashFd = open(SMUCrashPath().fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
     }
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = SMUCrashHandler; sa.sa_flags = SA_SIGINFO; sigemptyset(&sa.sa_mask);
+    gSMUPrevTerminate = (void (*)(void))_ZSt13set_terminatePFvvE(SMUTerminateHandler);
     gSMUPrevExcHandler = NSGetUncaughtExceptionHandler(); NSSetUncaughtExceptionHandler(&SMUExceptionHandler);
     int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGTRAP};
     for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
