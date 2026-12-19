@@ -150,8 +150,23 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r104 (Base CRC по главе — выкл. по умолчанию) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r105 (диагностика: где файлы уровней) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
+        { // Диагностика r105: где у игры лежат файлы уровней/строк (levels_*, strings_*, *.lvc, MenuMap) — в бандле и в Documents.
+            NSFileManager *fmx = [NSFileManager defaultManager]; NSInteger nl = 0, nshown = 0;
+            for (NSString *root in @[[[NSBundle mainBundle] bundlePath], NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @""]) {
+                if (!root.length) continue;
+                NSDirectoryEnumerator *en = [fmx enumeratorAtPath:root]; NSString *rel;
+                while ((rel = [en nextObject])) {
+                    NSString *lc = rel.lowercaseString; BOOL lvc = [lc hasSuffix:@".lvc"];
+                    if (lvc) { nl++; if (![lc containsString:@"menumap"]) continue; }
+                    if (lvc || [lc.lastPathComponent hasPrefix:@"levels"] || [lc.lastPathComponent hasPrefix:@"strings"] || [lc containsString:@"spiderman_text"] || [lc hasSuffix:@".dat"] && ([lc containsString:@"level"] || [lc containsString:@"string"] || [lc containsString:@"local"])) {
+                        if (nshown++ < 60) { NSDictionary *at = [fmx attributesOfItemAtPath:[root stringByAppendingPathComponent:rel] error:nil]; SMULog(@"файл игры: %@/%@ (%llu B)", [root hasSuffix:@"Documents"] ? @"Documents" : @"Bundle", rel, [at fileSize]); }
+                    }
+                }
+            }
+            SMULog(@"файлов .lvc в бандле/Documents: %ld", (long)nl);
+        }
         SMUDropStubSaves();
         SMUResetTodayClaimOnce();
         SMUDumpState();
