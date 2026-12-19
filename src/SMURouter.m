@@ -3275,6 +3275,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                 if (preq[@"objIndex"]) ex[@"objIndex"] = preq[@"objIndex"];
                 if (preq[@"mission_type"]) ex[@"mission_type"] = preq[@"mission_type"];
                 ex[@"progression_rewards"] = procRw;
+                // Колбэк 0x10059b6e8 вызывает 0x10058fb8c с флагом успеха только если оба байта результата ненулевые: как у RankUp/ConsumeEnergy нужен "success":1 (целое) и srequestID массивом.
+                ex[@"success"] = @1; if (preq[@"srequestID"]) ex[@"srequestID"] = @[preq[@"srequestID"]];
                 SMULog(@"   -> особая акция: дипломат (эпизод %ld): progression_rewards в ответе: %@", (long)msEpisode, procRw); }
             return SMUPortalReply(preq, [[SMUProfile shared] startDocumentConsumingMail:NO], ex);
         }
