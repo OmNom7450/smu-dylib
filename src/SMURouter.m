@@ -2641,6 +2641,14 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                                       @"Progression": @{@"Unit": @"Missions", @"Leagues": msList(sp[@"Milestones"])},
                                                       @"Leaderboard": @{@"Unit": @"Missions", @"Rule": @"Max", @"SizeTotal": @100, @"Leagues": @[]}};
                                 evAll[@"SocialMap"] = @[mev];
+                                { // Смена окна особой акции: прогресс прошлой главы (счётчики, медальки, полученные награды) сбрасывается сразу, не дожидаясь забега.
+                                  NSUserDefaults *udw = [NSUserDefaults standardUserDefaults]; NSString *lastW = [udw stringForKey:@"smu_spm_window"], *curW = [NSString stringWithFormat:@"%ld", (long)sc];
+                                  if (![lastW isEqualToString:curW]) {
+                                      NSInteger nrm = 0;
+                                      for (NSString *uk in [[udw dictionaryRepresentation] allKeys]) if ([uk hasPrefix:@"smu_spm_"] && ![uk isEqualToString:@"smu_spm_window"]) { [udw removeObjectForKey:uk]; nrm++; }
+                                      [udw setObject:curW forKey:@"smu_spm_window"]; [udw synchronize];
+                                      SMULog(@"   -> особая акция: окно сменилось (%@ -> %@), глава %@; прогресс прошлой акции сброшен (ключей: %ld)", lastW ?: @"-", curW, ck2, (long)nrm);
+                                  } }
                                 SMULog(@"   -> особая акция: глава %@ (миссия %@), окно %ld, ещё %.0f ч", ck2, ch[ck2], (long)sc, (sst + sper - now) / 3600.0);
                             }
                         }
