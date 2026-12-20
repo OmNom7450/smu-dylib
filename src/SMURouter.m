@@ -1735,6 +1735,19 @@ static const char *SMUBarRedirect(const char *path, char *buf, size_t n) {
         static __thread int busy2; struct stat sb;
         if (!busy2 && stat(path, &sb) == 0) {
             if (sb.st_size == 6102442) isLv = YES; else if (sb.st_size == 3566676) isSt = YES;
+            else if (sb.st_size >= 1000000 && sb.st_size <= 12000000) { // r114: архив строк узнаём по сигнатуре "QM\x06\x08" и имени "spiderman_text_" в заголовке (размер у каждой версии свой)
+                static NSMutableDictionary *sig; static dispatch_once_t o3; dispatch_once(&o3, ^{ sig = [NSMutableDictionary dictionary]; });
+                NSString *key = [NSString stringWithUTF8String:path]; NSNumber *hit;
+                @synchronized (sig) { hit = sig[key]; }
+                if (!hit) {
+                    unsigned char hb[96]; ssize_t got = 0; int fd = open(path, O_RDONLY);
+                    if (fd >= 0) { got = read(fd, hb, sizeof hb); close(fd); }
+                    BOOL ok = got >= 64 && hb[0] == 'Q' && hb[1] == 'M' && hb[2] == 6 && hb[3] == 8 && memmem(hb, (size_t)got, "spiderman_text_", 15) != NULL;
+                    hit = @(ok); @synchronized (sig) { sig[key] = hit; }
+                    if (ok) { busy2 = 1; @autoreleasepool { SMULog(@"   -> DIAG архив строк (QM/spiderman_text_) найден: %@ размер %lld", key.lastPathComponent, (long long)sb.st_size); } busy2 = 0; }
+                }
+                if ([hit boolValue]) isSt = YES;
+            }
             static NSMutableSet *big; static dispatch_once_t o2; dispatch_once(&o2, ^{ big = [NSMutableSet set]; });
             if (sb.st_size > 1000000) { busy2 = 1; @autoreleasepool { NSString *ps = [NSString stringWithUTF8String:path]; BOOL fresh = NO; @synchronized (big) { if (![big containsObject:ps]) { [big addObject:ps]; fresh = YES; } } if (fresh) SMULog(@"   -> DIAG файл игры %@ размер %lld%@", ps.lastPathComponent, (long long)sb.st_size, isLv ? @" (= levels)" : isSt ? @" (= strings)" : @""); } busy2 = 0; }
         }
