@@ -2850,7 +2850,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             NSDictionary *locm = [smj2 isKindOfClass:[NSDictionary class]] && [smj2[@"Localization"] isKindOfClass:[NSDictionary class]] ? smj2[@"Localization"] : nil;
                             NSMutableDictionary *byId = [NSMutableDictionary dictionary];
                             if ([msl isKindOfClass:[NSArray class]]) for (id mo in msl) if ([mo isKindOfClass:[NSDictionary class]] && mo[@"MissionID"]) byId[[mo[@"MissionID"] description]] = mo;
-                            int objN = 0, locN = 0;
+                            int objN = 0, locN = 0; id uo = SMUConfig()[@"objective_units_2099"]; BOOL unitsOn = [uo isKindOfClass:[NSNumber class]] && [uo boolValue]; // r118: Unit/Goal 2099 из special_missions.json — только по "objective_units_2099": true в smu_mock.json (r117 с ними вылетала)
                             for (NSString *mid in objm) {
                                 NSMutableDictionary *tm = byId[mid]; NSDictionary *od = objm[mid];
                                 if (![tm isKindOfClass:[NSMutableDictionary class]] || ![od isKindOfClass:[NSDictionary class]]) continue;
@@ -2859,8 +2859,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                 if (!tobj.count) continue;
                                 NSMutableArray *no = [NSMutableArray array];
                                 for (id t in tobj) { NSMutableDictionary *c = [t isKindOfClass:[NSDictionary class]] ? [t mutableCopy] : [NSMutableDictionary dictionary]; c[@"IsActive"] = @YES; [no addObject:c]; }
-                                if (od[@"Unit"]) no[0][@"Unit"] = od[@"Unit"];
-                                if (od[@"Goal"]) no[0][@"Goal"] = od[@"Goal"];
+                                if (unitsOn) { if (od[@"Unit"]) no[0][@"Unit"] = od[@"Unit"]; if (od[@"Goal"]) no[0][@"Goal"] = od[@"Goal"]; }
                                 tm[@"Objectives"] = no; objN++;
                             }
                             for (NSString *mid in locm) { NSMutableDictionary *tm = byId[mid]; if ([tm isKindOfClass:[NSMutableDictionary class]] && [locm[mid] isKindOfClass:[NSString class]]) { tm[@"LocalizationID"] = locm[mid]; locN++; } }
