@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r109 (Base CRC по главе включён по умолчанию) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r110 (2099: 13 эпизодов, special 4/7/11) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         { // Диагностика r105: где у игры лежат файлы уровней/строк (levels_*, strings_*, *.lvc, MenuMap) — в бандле и в Documents.
             NSFileManager *fmx = [NSFileManager defaultManager]; NSInteger nl = 0, nshown = 0;
