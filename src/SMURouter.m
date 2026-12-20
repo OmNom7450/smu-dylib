@@ -2789,19 +2789,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         [years addObject:@{@"Year": @(Y), @"Monthes": ms}];
                     }
                     bb[@"LoginReward"] = years; loginYears = years;
-                    { // r115: у миссий акции 2099 в GameData пустой LocalizationID -> ключ "MISSION.TITLE_.text" не находится (заголовок "error"). Берём ключ из EditorName: ISSUE_2099_B1 -> 2099_B1 (как у ISSUE_VW_B1 -> VW_B1).
-                      id msl = bb[@"Missions"]; int fixedN = 0;
-                      if ([msl isKindOfClass:[NSArray class]]) for (id mo in msl) {
-                          if (![mo isKindOfClass:[NSMutableDictionary class]]) continue;
-                          NSString *en = mo[@"EditorName"], *lid = mo[@"LocalizationID"];
-                          if (![en isKindOfClass:[NSString class]] || ![en hasPrefix:@"ISSUE_2099"] || ([lid isKindOfClass:[NSString class]] && lid.length)) continue;
-                          NSString *k = [en substringFromIndex:6];
-                          NSRange gm = [k rangeOfString:@"M" options:NSBackwardsSearch];
-                          if (gm.location != NSNotFound && gm.location > 0 && [k characterAtIndex:gm.location - 1] != '_') k = [NSString stringWithFormat:@"%@_%@", [k substringToIndex:gm.location], [k substringFromIndex:gm.location]];
-                          mo[@"LocalizationID"] = k; fixedN++;
-                      }
-                      if (fixedN) SMULog(@"   -> GetGameData: LocalizationID для %d миссий 2099 заполнен из EditorName", fixedN);
-                    }
+
                     { // Контрольные суммы ресурсов: Base.Levels/Base.Strings должны соответствовать ТЕКУЩЕЙ главе, иначе игра держит файлы прошлой акции (смена «не до конца»).
                       NSDictionary *sinfo = SMUSpecialInfo(); NSString *sck = sinfo[@"key"];
                       id bcf = SMUConfig()[@"base_crc_by_chapter"]; // по умолчанию ВЫКЛ (r104): включается "base_crc_by_chapter": true в smu_mock.json
@@ -2842,6 +2830,19 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             return r;
                         }
                         if (loginYears) secs[@"LoginReward"] = loginYears;
+                        { // r116 (перенесено после загрузки полного GameData): у миссий акции 2099 в GameData пустой LocalizationID -> ключ "MISSION.TITLE_.text" не находится (заголовок "error"). Берём ключ из EditorName: ISSUE_2099_B1 -> 2099_B1 (как у ISSUE_VW_B1 -> VW_B1).
+                        id msl = secs[@"Missions"]; int fixedN = 0;
+                        if ([msl isKindOfClass:[NSArray class]]) for (id mo in msl) {
+                            if (![mo isKindOfClass:[NSMutableDictionary class]]) continue;
+                            NSString *en = mo[@"EditorName"], *lid = mo[@"LocalizationID"];
+                            if (![en isKindOfClass:[NSString class]] || ![en hasPrefix:@"ISSUE_2099"] || ([lid isKindOfClass:[NSString class]] && lid.length)) continue;
+                            NSString *k = [en substringFromIndex:6];
+                            NSRange gm = [k rangeOfString:@"M" options:NSBackwardsSearch];
+                            if (gm.location != NSNotFound && gm.location > 0 && [k characterAtIndex:gm.location - 1] != '_') k = [NSString stringWithFormat:@"%@_%@", [k substringToIndex:gm.location], [k substringFromIndex:gm.location]];
+                            mo[@"LocalizationID"] = k; fixedN++;
+                        }
+                        if (fixedN) SMULog(@"   -> GetGameData: LocalizationID для %d миссий 2099 заполнен из EditorName", fixedN);
+                    }
                         // «Special Event» в UnlockFeatures оставлен как есть ("Experienced" = _current_league >= 2): без подмены на Rookie.
                         // Версия данных должна совпадать с версией клиента (4.6.0c), иначе игра показывает «Требуется обновиться до последней версии».
                         {
