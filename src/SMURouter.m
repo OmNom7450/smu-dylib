@@ -1729,8 +1729,21 @@ static const char *SMUBarRedirect(const char *path, char *buf, size_t n) {
     size_t L = strlen(path); BOOL isLv = NO, isSt = NO;
     if (L >= 10 && strcmp(path + L - 10, "levels.bar") == 0 && (L == 10 || path[L - 11] == '/')) isLv = YES;
     else if (L >= 21 && strcmp(path + L - 21, "spiderman_strings.bar") == 0 && (L == 21 || path[L - 22] == '/')) isSt = YES;
-    if (!isLv && !isSt) return path;
-    static __thread int busy; if (busy) return path;
+    static __thread int busy;
+    if (!isLv && !isSt) { // r112 диагностика: какие файлы игра открывает из data_final / *.bar / *.dat (первые 120 разных путей)
+        if (!busy && (strstr(path, "data_final") || strstr(path, ".bar") || strstr(path, "levels") || strstr(path, "strings"))) {
+            busy = 1;
+            @autoreleasepool {
+                static NSMutableSet *seen; static int cnt = 0; static dispatch_once_t o; dispatch_once(&o, ^{ seen = [NSMutableSet set]; });
+                NSString *ps = [NSString stringWithUTF8String:path];
+                BOOL fresh = NO; @synchronized (seen) { if (ps && cnt < 120 && ![seen containsObject:ps]) { [seen addObject:ps]; cnt++; fresh = YES; } }
+                if (fresh && ![ps containsString:@"smu_"] ) SMULog(@"   -> DIAG игра открывает: %@", ps);
+            }
+            busy = 0;
+        }
+        return path;
+    }
+    if (busy) return path;
     busy = 1;
     const char *res = path;
     @autoreleasepool {
