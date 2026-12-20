@@ -97,26 +97,23 @@ static NSArray<NSString *> *SMUKnownFiles(void) {
 
 // JSON-файлы маленькие — кэшируем. .dat (по 6 МБ) читаем через mmap.
 static NSData *SMULoadResource(NSString *file) {
-    if (!file.length) return nil;
-    __block NSData *result = nil;
-    dispatch_sync(SMUResourceQueue(), ^{
-        static NSMutableDictionary<NSString *, NSData *> *cache;
-        if (!cache) cache = [NSMutableDictionary dictionary];
-
-        NSData *cached = cache[file];
-        if (cached) {
-            result = cached;
-            return;
-        }
-
-        NSString *path = SMUResourcePath(file);
-        NSData *data = path ? [NSData dataWithContentsOfFile:path] : nil;
-        if (data) {
-            cache[file] = data;
-            result = data;
-        }
+    static NSMutableDictionary *cache;
+    static dispatch_once_t once;
+    static dispatch_queue_t q;
+    dispatch_once(&once, ^{
+        cache = [NSMutableDictionary dictionary];
+        q = dispatch_queue_create("smu.router.cache", DISPATCH_QUEUE_SERIAL);
     });
-    return result;
+    __block NSData *d = nil;
+    dispatch_sync(q, ^{
+        d = cache[file];
+        if (d) return;
+        NSString *p = SMUResourcePath(file);
+        if (!p) return;
+        d = [NSData dataWithContentsOfFile:p options:NSDataReadingMappedIfSafe error:nil];
+        if (d) cache[file] = d;
+    });
+    return d;
 }
 
 static SMUResponse *SMUMakeResponse(NSInteger status, NSString *ct, NSData *body) {
@@ -1702,13 +1699,20 @@ static NSDictionary *SMUSpecialInfo(void) {
     NSString *ck = ord[(NSUInteger)(sc % (NSInteger)ord.count)];
     NSString *lv = [NSString stringWithFormat:@"levels_%@.dat", ck];
     NSString *st = [ck isEqualToString:@"symbiote"] ? @"strings_symbiote.dat" : @"strings_2099.dat";
+    if (!SMUResourcePath(lv) && [ck isEqualToString:@"symbiote"] && SMUResourcePath(@"levels_2099_1.dat")) {
+        lv = @"levels_2099_1.dat";
+    }
+    if (!SMUResourcePath(st) && SMUResourcePath(@"strings_2099.dat")) {
+        st = @"strings_2099.dat";
+    }
     id first = nil; int64_t wantL = 0, wantS = 0; BOOL hasL = NO, hasS = NO;
     NSData *md = SMULoadResource(@"special_missions.json");
     id sm = md ? [NSJSONSerialization JSONObjectWithData:md options:0 error:nil] : nil;
     if ([sm isKindOfClass:[NSDictionary class]]) {
         id c1 = [sm[@"Chapters"] isKindOfClass:[NSDictionary class]] ? sm[@"Chapters"][ck] : nil;
         if ([c1 isKindOfClass:[NSDictionary class]]) first = c1[@"First"];
-        id s1 = [sm[@"Strings"] isKindOfClass:[NSDictionary class]] ? (sm[@"Strings"][ck] ?: sm[@"Strings"][[ck isEqualToString:@"symbiote"] ? @"symbiote" : @"2099"]) : nil;
+        id l1 = [sm[@"Levels"] isKindOfClass:[NSDictionary class]] ? sm[@"Levels"][ck] : nil;
+        id s1 = [sm[@"Strings"] isKindOfClass:[NSDictionary class]] ? sm[@"Strings"][[ck isEqualToString:@"symbiote"] ? @"symbiote" : @"2099"] : nil;
         if (l1) { wantL = [l1 longLongValue]; hasL = YES; } if (s1) { wantS = [s1 longLongValue]; hasS = YES; }
     }
     if (!first) first = [sp[@"Chapters"] isKindOfClass:[NSDictionary class]] ? sp[@"Chapters"][ck] : nil;
@@ -1744,14 +1748,23 @@ static const char *SMUBarRedirect(const char *path, char *buf, size_t n) {
                 if (!hit) {
                     unsigned char hb[128]; ssize_t got = 0; int fd = open(path, O_RDONLY);
                     if (fd >= 0) { got = read(fd, hb, sizeof hb); close(fd); }
-                    BOOL isStr = got >= 64 && hb[0] == 'Q' && hb[1] == 'M' && hb[2] == 6 && hb[3] == 8 && memmem(hb, (size_t)got, "spiderman_text_", 15) != NULL;
-                    BOOL isLvl = !isStr && got >= 16 && (memmem(hb, (size_t)got, "2099", 4) != NULL || memmem(hb, (size_t)got, "symbiote", 8) != NULL || memmem(hb, (size_t)got, "ISSUE_", 6) != NULL);
-                    hit = @(isStr ? 1 : (isLvl ? 2 : 0));
-                    @synchronized (sig) { sig[key] = hit; }
+                    BOOL hasQM = got >= 64 && hb[0] == 'Q' && hb[1] == 'M' && hb[2] == 6 && hb[3] == 8;
+                    BOOL isStr = hasQM && memmem(hb, (size_t)got, "spiderman_text_", 15) != NULL;
+                    BOOL isLvl = hasQM && !isStr;
+                    int code = isStr ? 2 : (isLvl ? 1 : 0);
+                    hit = @(code); @synchronized (sig) { sig[key] = hit; }
+                    if (code != 0) {
+                        busy2 = 1;
+                        @autoreleasepool { SMULog(@"   -> DIAG архив %@ (QM) найден: %@ размер %lld", isStr ? @"строк" : @"уровней", key.lastPathComponent, (long long)sb.st_size); }
+                        busy2 = 0;
+                    }
                 }
-                if ([hit integerValue] == 1) isSt = YES;
-                else if ([hit integerValue] == 2) isLv = YES;
+                int code = [hit intValue];
+                if (code == 1) isLv = YES;
+                else if (code == 2) isSt = YES;
             }
+            static NSMutableSet *big; static dispatch_once_t o2; dispatch_once(&o2, ^{ big = [NSMutableSet set]; });
+            if (sb.st_size > 1000000) { busy2 = 1; @autoreleasepool { NSString *ps = [NSString stringWithUTF8String:path]; BOOL fresh = NO; @synchronized (big) { if (![big containsObject:ps]) { [big addObject:ps]; fresh = YES; } } if (fresh) SMULog(@"   -> DIAG файл игры %@ размер %lld%@", ps.lastPathComponent, (long long)sb.st_size, isLv ? @" (= levels)" : isSt ? @" (= strings)" : @""); } busy2 = 0; }
         }
     }
     if (!isLv && !isSt) { // r112 диагностика: какие файлы игра открывает из data_final / *.bar / *.dat (первые 120 разных путей)
@@ -1775,12 +1788,13 @@ static const char *SMUBarRedirect(const char *path, char *buf, size_t n) {
         NSString *ck = inf[@"key"];
         static int lg = 0;
         if (ck.length) {
-            NSString *p = SMUResourcePath(isLv ? inf[@"levels"] : inf[@"strings"]);
+            NSString *resName = isLv ? inf[@"levels"] : inf[@"strings"];
+            NSString *p = resName ? SMUResourcePath(resName) : nil;
             if (p.length && [[NSFileManager defaultManager] fileExistsAtPath:p]) {
                 strlcpy(buf, p.UTF8String, n); res = buf;
                 if (lg++ < 12) SMULog(@"   -> файл игры подменён (глава %@): %s -> %@", ck, path, p);
-            } else if (lg++ < 12) SMULog(@"   -> файл игры НЕ подменён (нет файла для главы %@): %s", ck, path);
-        }
+            } else if (lg++ < 12) SMULog(@"   -> файл игры НЕ подменён (нет файла %@ для главы %@): %s", resName ?: @"?", ck, path);
+        } else if (lg++ < 4) SMULog(@"   -> файл игры %s оставлен как есть (глава %@)", path, ck ?: @"?");
     }
     busy = 0;
     return res;
