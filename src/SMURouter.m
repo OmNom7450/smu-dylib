@@ -1730,6 +1730,15 @@ static const char *SMUBarRedirect(const char *path, char *buf, size_t n) {
     if (L >= 10 && strcmp(path + L - 10, "levels.bar") == 0 && (L == 10 || path[L - 11] == '/')) isLv = YES;
     else if (L >= 21 && strcmp(path + L - 21, "spiderman_strings.bar") == 0 && (L == 21 || path[L - 22] == '/')) isSt = YES;
     static __thread int busy;
+    if (!isLv && !isSt && L >= 15 && strncmp(path + L - 14, "file", 4) == 0 && path[L - 15] == '/' && strcmp(path + L - 4, ".dat") == 0) {
+        // r113: игра хранит levels.bar / spiderman_strings.bar как data_final/fileNNNNNN.dat — определяем по размеру оригинала
+        static __thread int busy2; struct stat sb;
+        if (!busy2 && stat(path, &sb) == 0) {
+            if (sb.st_size == 6102442) isLv = YES; else if (sb.st_size == 3566676) isSt = YES;
+            static NSMutableSet *big; static dispatch_once_t o2; dispatch_once(&o2, ^{ big = [NSMutableSet set]; });
+            if (sb.st_size > 1000000) { busy2 = 1; @autoreleasepool { NSString *ps = [NSString stringWithUTF8String:path]; BOOL fresh = NO; @synchronized (big) { if (![big containsObject:ps]) { [big addObject:ps]; fresh = YES; } } if (fresh) SMULog(@"   -> DIAG файл игры %@ размер %lld%@", ps.lastPathComponent, (long long)sb.st_size, isLv ? @" (= levels)" : isSt ? @" (= strings)" : @""); } busy2 = 0; }
+        }
+    }
     if (!isLv && !isSt) { // r112 диагностика: какие файлы игра открывает из data_final / *.bar / *.dat (первые 120 разных путей)
         if (!busy && (strstr(path, "data_final") || strstr(path, ".bar") || strstr(path, "levels") || strstr(path, "strings"))) {
             busy = 1;
