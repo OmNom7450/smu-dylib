@@ -1699,12 +1699,6 @@ static NSDictionary *SMUSpecialInfo(void) {
     NSString *ck = ord[(NSUInteger)(sc % (NSInteger)ord.count)];
     NSString *lv = [NSString stringWithFormat:@"levels_%@.dat", ck];
     NSString *st = [ck isEqualToString:@"symbiote"] ? @"strings_symbiote.dat" : @"strings_2099.dat";
-    if (!SMUResourcePath(lv) && [ck isEqualToString:@"symbiote"] && SMUResourcePath(@"levels_2099_1.dat")) {
-        lv = @"levels_2099_1.dat";
-    }
-    if (!SMUResourcePath(st) && SMUResourcePath(@"strings_2099.dat")) {
-        st = @"strings_2099.dat";
-    }
     id first = nil; int64_t wantL = 0, wantS = 0; BOOL hasL = NO, hasS = NO;
     NSData *md = SMULoadResource(@"special_missions.json");
     id sm = md ? [NSJSONSerialization JSONObjectWithData:md options:0 error:nil] : nil;
@@ -1741,27 +1735,18 @@ static const char *SMUBarRedirect(const char *path, char *buf, size_t n) {
         static __thread int busy2; struct stat sb;
         if (!busy2 && stat(path, &sb) == 0) {
             if (sb.st_size == 6102442) isLv = YES; else if (sb.st_size == 3566676) isSt = YES;
-            else if (sb.st_size >= 1000000 && sb.st_size <= 12000000) {
+            else if (sb.st_size >= 1000000 && sb.st_size <= 12000000) { // r114: архив строк узнаём по сигнатуре "QM\x06\x08" и имени "spiderman_text_" в заголовке (размер у каждой версии свой)
                 static NSMutableDictionary *sig; static dispatch_once_t o3; dispatch_once(&o3, ^{ sig = [NSMutableDictionary dictionary]; });
                 NSString *key = [NSString stringWithUTF8String:path]; NSNumber *hit;
                 @synchronized (sig) { hit = sig[key]; }
                 if (!hit) {
-                    unsigned char hb[128]; ssize_t got = 0; int fd = open(path, O_RDONLY);
+                    unsigned char hb[96]; ssize_t got = 0; int fd = open(path, O_RDONLY);
                     if (fd >= 0) { got = read(fd, hb, sizeof hb); close(fd); }
-                    BOOL hasQM = got >= 64 && hb[0] == 'Q' && hb[1] == 'M' && hb[2] == 6 && hb[3] == 8;
-                    BOOL isStr = hasQM && memmem(hb, (size_t)got, "spiderman_text_", 15) != NULL;
-                    BOOL isLvl = hasQM && !isStr;
-                    int code = isStr ? 2 : (isLvl ? 1 : 0);
-                    hit = @(code); @synchronized (sig) { sig[key] = hit; }
-                    if (code != 0) {
-                        busy2 = 1;
-                        @autoreleasepool { SMULog(@"   -> DIAG архив %@ (QM) найден: %@ размер %lld", isStr ? @"строк" : @"уровней", key.lastPathComponent, (long long)sb.st_size); }
-                        busy2 = 0;
-                    }
+                    BOOL ok = got >= 64 && hb[0] == 'Q' && hb[1] == 'M' && hb[2] == 6 && hb[3] == 8 && memmem(hb, (size_t)got, "spiderman_text_", 15) != NULL;
+                    hit = @(ok); @synchronized (sig) { sig[key] = hit; }
+                    if (ok) { busy2 = 1; @autoreleasepool { SMULog(@"   -> DIAG архив строк (QM/spiderman_text_) найден: %@ размер %lld", key.lastPathComponent, (long long)sb.st_size); } busy2 = 0; }
                 }
-                int code = [hit intValue];
-                if (code == 1) isLv = YES;
-                else if (code == 2) isSt = YES;
+                if ([hit boolValue]) isSt = YES;
             }
             static NSMutableSet *big; static dispatch_once_t o2; dispatch_once(&o2, ^{ big = [NSMutableSet set]; });
             if (sb.st_size > 1000000) { busy2 = 1; @autoreleasepool { NSString *ps = [NSString stringWithUTF8String:path]; BOOL fresh = NO; @synchronized (big) { if (![big containsObject:ps]) { [big addObject:ps]; fresh = YES; } } if (fresh) SMULog(@"   -> DIAG файл игры %@ размер %lld%@", ps.lastPathComponent, (long long)sb.st_size, isLv ? @" (= levels)" : isSt ? @" (= strings)" : @""); } busy2 = 0; }
@@ -1787,13 +1772,12 @@ static const char *SMUBarRedirect(const char *path, char *buf, size_t n) {
         NSDictionary *inf = SMUSpecialInfo();
         NSString *ck = inf[@"key"];
         static int lg = 0;
-        if (ck.length) {
-            NSString *resName = isLv ? inf[@"levels"] : inf[@"strings"];
-            NSString *p = resName ? SMUResourcePath(resName) : nil;
+        if (ck.length && ![ck isEqualToString:@"symbiote"]) {
+            NSString *p = SMUResourcePath(isLv ? inf[@"levels"] : inf[@"strings"]);
             if (p.length && [[NSFileManager defaultManager] fileExistsAtPath:p]) {
                 strlcpy(buf, p.UTF8String, n); res = buf;
                 if (lg++ < 12) SMULog(@"   -> файл игры подменён (глава %@): %s -> %@", ck, path, p);
-            } else if (lg++ < 12) SMULog(@"   -> файл игры НЕ подменён (нет файла %@ для главы %@): %s", resName ?: @"?", ck, path);
+            } else if (lg++ < 12) SMULog(@"   -> файл игры НЕ подменён (нет файла для главы %@): %s", ck, path);
         } else if (lg++ < 4) SMULog(@"   -> файл игры %s оставлен как есть (глава %@)", path, ck ?: @"?");
     }
     busy = 0;
@@ -2805,6 +2789,19 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         [years addObject:@{@"Year": @(Y), @"Monthes": ms}];
                     }
                     bb[@"LoginReward"] = years; loginYears = years;
+                    { // r115: у миссий акции 2099 в GameData пустой LocalizationID -> ключ "MISSION.TITLE_.text" не находится (заголовок "error"). Берём ключ из EditorName: ISSUE_2099_B1 -> 2099_B1 (как у ISSUE_VW_B1 -> VW_B1).
+                      id msl = bb[@"Missions"]; int fixedN = 0;
+                      if ([msl isKindOfClass:[NSArray class]]) for (id mo in msl) {
+                          if (![mo isKindOfClass:[NSMutableDictionary class]]) continue;
+                          NSString *en = mo[@"EditorName"], *lid = mo[@"LocalizationID"];
+                          if (![en isKindOfClass:[NSString class]] || ![en hasPrefix:@"ISSUE_2099"] || ([lid isKindOfClass:[NSString class]] && lid.length)) continue;
+                          NSString *k = [en substringFromIndex:6];
+                          NSRange gm = [k rangeOfString:@"M" options:NSBackwardsSearch];
+                          if (gm.location != NSNotFound && gm.location > 0 && [k characterAtIndex:gm.location - 1] != '_') k = [NSString stringWithFormat:@"%@_%@", [k substringToIndex:gm.location], [k substringFromIndex:gm.location]];
+                          mo[@"LocalizationID"] = k; fixedN++;
+                      }
+                      if (fixedN) SMULog(@"   -> GetGameData: LocalizationID для %d миссий 2099 заполнен из EditorName", fixedN);
+                    }
                     { // Контрольные суммы ресурсов: Base.Levels/Base.Strings должны соответствовать ТЕКУЩЕЙ главе, иначе игра держит файлы прошлой акции (смена «не до конца»).
                       NSDictionary *sinfo = SMUSpecialInfo(); NSString *sck = sinfo[@"key"];
                       id bcf = SMUConfig()[@"base_crc_by_chapter"]; // по умолчанию ВЫКЛ (r104): включается "base_crc_by_chapter": true в smu_mock.json
