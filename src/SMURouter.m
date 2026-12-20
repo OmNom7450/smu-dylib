@@ -12,6 +12,8 @@ static SMUResponse *SMUJSONResponse(id obj);  // определена ниже
 // Обработчик SIGSEGV/SIGBUS/SIGILL/SIGABRT пишет в Documents/smu_crash.txt адреса (за вычетом слайда основного образа, т.е. как в
 // дизассемблере 0x1xxxxxxxx) и копирует их в smu_mock.log при следующем запуске. Так причина вылета видна без отчёта .ips.
 #import <signal.h>
+#import <sys/stat.h>
+#import <stdarg.h>
 #import <dlfcn.h>
 #import <unistd.h>
 #import <fcntl.h>
@@ -1718,6 +1720,47 @@ static NSDictionary *SMUSpecialInfo(void) {
     }
     return @{@"key": ck, @"index": @(sc), @"levels": lv, @"strings": st, @"first": first ?: @0};
 }
+
+// r111: подмена файлов игры levels.bar / spiderman_strings.bar на levels_<глава>.dat / strings_2099.dat из smu_server для глав 2099_*.
+// Игра грузит их из data_final при старте (без запросов к серверу), поэтому ответ мока на них не влияет. Перехват fopen/open/stat (dyld interpose).
+// Для главы symbiote файлы не трогаем. Смена главы вступает в силу после перезапуска игры.
+static const char *SMUBarRedirect(const char *path, char *buf, size_t n) {
+    if (!path) return path;
+    size_t L = strlen(path); BOOL isLv = NO, isSt = NO;
+    if (L >= 10 && strcmp(path + L - 10, "levels.bar") == 0 && (L == 10 || path[L - 11] == '/')) isLv = YES;
+    else if (L >= 21 && strcmp(path + L - 21, "spiderman_strings.bar") == 0 && (L == 21 || path[L - 22] == '/')) isSt = YES;
+    if (!isLv && !isSt) return path;
+    static __thread int busy; if (busy) return path;
+    busy = 1;
+    const char *res = path;
+    @autoreleasepool {
+        NSDictionary *inf = SMUSpecialInfo();
+        NSString *ck = inf[@"key"];
+        static int lg = 0;
+        if (ck.length && ![ck isEqualToString:@"symbiote"]) {
+            NSString *p = SMUResourcePath(isLv ? inf[@"levels"] : inf[@"strings"]);
+            if (p.length && [[NSFileManager defaultManager] fileExistsAtPath:p]) {
+                strlcpy(buf, p.UTF8String, n); res = buf;
+                if (lg++ < 12) SMULog(@"   -> файл игры подменён (глава %@): %s -> %@", ck, path, p);
+            } else if (lg++ < 12) SMULog(@"   -> файл игры НЕ подменён (нет файла для главы %@): %s", ck, path);
+        } else if (lg++ < 4) SMULog(@"   -> файл игры %s оставлен как есть (глава %@)", path, ck ?: @"?");
+    }
+    busy = 0;
+    return res;
+}
+static FILE *smu_bar_fopen(const char *path, const char *mode) { char b[1024]; return fopen(SMUBarRedirect(path, b, sizeof b), mode); }
+static int smu_bar_open(const char *path, int flags, ...) {
+    char b[1024]; mode_t m = 0;
+    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); m = (mode_t)va_arg(ap, int); va_end(ap); }
+    return open(SMUBarRedirect(path, b, sizeof b), flags, m);
+}
+static int smu_bar_stat(const char *path, struct stat *st) { char b[1024]; return stat(SMUBarRedirect(path, b, sizeof b), st); }
+static int smu_bar_access(const char *path, int mode) { char b[1024]; return access(SMUBarRedirect(path, b, sizeof b), mode); }
+#define SMU_INTERPOSE_BAR(rep, old) __attribute__((used)) static struct { const void *r; const void *o; } _smu_bar_##old __attribute__((section("__DATA,__interpose"))) = { (const void *)(unsigned long)&rep, (const void *)(unsigned long)&old }
+SMU_INTERPOSE_BAR(smu_bar_fopen, fopen);
+SMU_INTERPOSE_BAR(smu_bar_open, open);
+SMU_INTERPOSE_BAR(smu_bar_stat, stat);
+SMU_INTERPOSE_BAR(smu_bar_access, access);
 
 static void SMUEventsDiag(const char *tag) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
