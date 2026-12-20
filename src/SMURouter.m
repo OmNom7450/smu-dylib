@@ -2842,6 +2842,30 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             mo[@"LocalizationID"] = k; fixedN++;
                         }
                         if (fixedN) SMULog(@"   -> GetGameData: LocalizationID для %d миссий 2099 заполнен из EditorName", fixedN);
+                        { // r117: цели миссий 2099 в GameData — заглушки (HighScore, цель 1, IsActive=false): медали пустые, описание целей не показывается.
+                          // special_missions.json.Objectives[<id миссии>] = {Template, Unit, Goal}: берём цели миссии-шаблона (322…337) и подставляем Unit/Goal в первую цель.
+                            NSData *smd = SMULoadResource(@"special_missions.json");
+                            id smj2 = smd ? [NSJSONSerialization JSONObjectWithData:smd options:0 error:nil] : nil;
+                            NSDictionary *objm = [smj2 isKindOfClass:[NSDictionary class]] && [smj2[@"Objectives"] isKindOfClass:[NSDictionary class]] ? smj2[@"Objectives"] : nil;
+                            NSDictionary *locm = [smj2 isKindOfClass:[NSDictionary class]] && [smj2[@"Localization"] isKindOfClass:[NSDictionary class]] ? smj2[@"Localization"] : nil;
+                            NSMutableDictionary *byId = [NSMutableDictionary dictionary];
+                            if ([msl isKindOfClass:[NSArray class]]) for (id mo in msl) if ([mo isKindOfClass:[NSDictionary class]] && mo[@"MissionID"]) byId[[mo[@"MissionID"] description]] = mo;
+                            int objN = 0, locN = 0;
+                            for (NSString *mid in objm) {
+                                NSMutableDictionary *tm = byId[mid]; NSDictionary *od = objm[mid];
+                                if (![tm isKindOfClass:[NSMutableDictionary class]] || ![od isKindOfClass:[NSDictionary class]]) continue;
+                                NSDictionary *src = byId[[od[@"Template"] description]];
+                                NSArray *tobj = [src[@"Objectives"] isKindOfClass:[NSArray class]] ? src[@"Objectives"] : nil;
+                                if (!tobj.count) continue;
+                                NSMutableArray *no = [NSMutableArray array];
+                                for (id t in tobj) { NSMutableDictionary *c = [t isKindOfClass:[NSDictionary class]] ? [t mutableCopy] : [NSMutableDictionary dictionary]; c[@"IsActive"] = @YES; [no addObject:c]; }
+                                if (od[@"Unit"]) no[0][@"Unit"] = od[@"Unit"];
+                                if (od[@"Goal"]) no[0][@"Goal"] = od[@"Goal"];
+                                tm[@"Objectives"] = no; objN++;
+                            }
+                            for (NSString *mid in locm) { NSMutableDictionary *tm = byId[mid]; if ([tm isKindOfClass:[NSMutableDictionary class]] && [locm[mid] isKindOfClass:[NSString class]]) { tm[@"LocalizationID"] = locm[mid]; locN++; } }
+                            if (objN || locN) SMULog(@"   -> GetGameData: цели 2099 из special_missions.json: миссий %d, Localization: %d", objN, locN);
+                        }
                     }
                         // «Special Event» в UnlockFeatures оставлен как есть ("Experienced" = _current_league >= 2): без подмены на Rookie.
                         // Версия данных должна совпадать с версией клиента (4.6.0c), иначе игра показывает «Требуется обновиться до последней версии».
