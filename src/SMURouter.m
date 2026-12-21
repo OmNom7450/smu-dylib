@@ -1796,6 +1796,22 @@ SMU_INTERPOSE_BAR(smu_bar_fopen, fopen);
 SMU_INTERPOSE_BAR(smu_bar_open, open);
 SMU_INTERPOSE_BAR(smu_bar_stat, stat);
 SMU_INTERPOSE_BAR(smu_bar_access, access);
+/* r120 ДИАГНОСТИКА: игра формирует строки "load object mesh %s ..." через sprintf, но лог-приёмник их не пишет.
+   Перехватываем sprintf (variadic -> vsprintf) и пишем в smu_mock.log имя меша; последняя такая строка перед вылетом = виновник. */
+static int smu_bar_sprintf(char *buf, const char *fmt, ...) {
+    static __thread int inl = 0;
+    va_list ap; va_start(ap, fmt);
+    int r = vsprintf(buf, fmt, ap);
+    va_end(ap);
+    if (!inl && fmt && fmt[0] == 'l' && strncmp(fmt, "load object mesh", 16) == 0) {
+        inl = 1;
+        static int cnt = 0;
+        if (cnt++ < 3000) SMULog(@"GAME mesh: %s", buf);
+        inl = 0;
+    }
+    return r;
+}
+SMU_INTERPOSE_BAR(smu_bar_sprintf, sprintf);
 
 static void SMUEventsDiag(const char *tag) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
