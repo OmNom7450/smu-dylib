@@ -2937,8 +2937,11 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                                 for (id t in tobj) { NSMutableDictionary *c = [t isKindOfClass:[NSDictionary class]] ? [t mutableCopy] : [NSMutableDictionary dictionary]; c[@"IsActive"] = @YES; [no addObject:c]; }
                                 if (unitsOn) { if (od[@"Unit"]) no[0][@"Unit"] = od[@"Unit"]; if (od[@"Goal"]) no[0][@"Goal"] = od[@"Goal"]; }
                                 tm[@"Objectives"] = no; objN++;
-                                /* r124: миссии 2099 играем на уровнях/параметрах миссии-шаблона (322…337): у них есть рабочие уровни (LevelIndex 315…330), у собственных уровней 2099 нет моделей (2099_outside_*.bdae) -> SIGSEGV */
-                                for (NSString *fk in @[@"EnergyRequired", @"LocalizationID", @"LevelIndex", @"StartSegmentName", @"StartBGMName", @"StartAmbName", @"StartCinematicList", @"Weather", @"PowerupSpawnSkipMin", @"PowerupSpawnSkipMax", @"Type", @"InternalType", @"Costume", @"MissionGlotID", @"SpeakerPickup"]) if (src[fk]) tm[fk] = src[fk];
+                                /* r125: из шаблона (322…337) берём только EnergyRequired (+ Objectives выше). LocalizationID остаётся 2099 (из EditorName -> ключи strings_2099.dat). Уровень миссии НЕ меняем.
+                                   Опция "template_levels_2099": true в smu_mock.json дополнительно копирует из шаблона LevelIndex и др. (для проверки гипотезы о вылете из-за уровня 2099). */
+                                if (src[@"EnergyRequired"]) tm[@"EnergyRequired"] = src[@"EnergyRequired"];
+                                id tl = SMUConfig()[@"template_levels_2099"];
+                                if ([tl isKindOfClass:[NSNumber class]] && [tl boolValue]) for (NSString *fk in @[@"LevelIndex", @"StartSegmentName", @"StartBGMName", @"StartAmbName", @"StartCinematicList", @"Weather", @"PowerupSpawnSkipMin", @"PowerupSpawnSkipMax", @"Type", @"InternalType", @"Costume", @"MissionGlotID", @"SpeakerPickup"]) if (src[fk]) tm[fk] = src[fk];
                             }
                             for (NSString *mid in locm) { NSMutableDictionary *tm = byId[mid]; if ([tm isKindOfClass:[NSMutableDictionary class]] && [locm[mid] isKindOfClass:[NSString class]]) { tm[@"LocalizationID"] = locm[mid]; locN++; } }
                             if (objN || locN) SMULog(@"   -> GetGameData: цели 2099 из special_missions.json: миссий %d, Localization: %d", objN, locN);
