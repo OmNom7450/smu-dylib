@@ -2842,7 +2842,8 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                             mo[@"LocalizationID"] = k; fixedN++;
                         }
                         if (fixedN) SMULog(@"   -> GetGameData: LocalizationID для %d миссий 2099 заполнен из EditorName", fixedN);
-                        { // r117: цели миссий 2099 в GameData — заглушки (HighScore, цель 1, IsActive=false): медали пустые, описание целей не показывается.
+                        id spo = SMUConfig()[@"special_objectives"]; // r118: "special_objectives": false в smu_mock.json отключает подстановку целей (для поиска причины крэша)
+                        if (!spo || ([spo isKindOfClass:[NSNumber class]] && [spo boolValue])) { // r117: цели миссий 2099 в GameData — заглушки (HighScore, цель 1, IsActive=false): медали пустые, описание целей не показывается.
                           // special_missions.json.Objectives[<id миссии>] = {Template, Unit, Goal}: берём цели миссии-шаблона (322…337) и подставляем Unit/Goal в первую цель.
                             NSData *smd = SMULoadResource(@"special_missions.json");
                             id smj2 = smd ? [NSJSONSerialization JSONObjectWithData:smd options:0 error:nil] : nil;
