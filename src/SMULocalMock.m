@@ -150,7 +150,7 @@ __attribute__((constructor))
 static void SMULocalMockInit(void) {
     @autoreleasepool {
         SMULoadConfig();
-        SMULog(@"СБОРКА мода: r123 ТЕСТ (2099: миссии symbiote 322+, карта и строки 2099) от " __DATE__ " " __TIME__);
+        SMULog(@"СБОРКА мода: r124 (2099: миссии 251+ играют на уровнях 322+) от " __DATE__ " " __TIME__);
         SMUDropGameDataCache();
         { // Диагностика r105: где у игры лежат файлы уровней/строк (levels_*, strings_*, *.lvc, MenuMap) — в бандле и в Documents.
             NSFileManager *fmx = [NSFileManager defaultManager]; NSInteger nl = 0, nshown = 0;
