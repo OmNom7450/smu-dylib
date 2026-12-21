@@ -18,6 +18,7 @@ static SMUResponse *SMUJSONResponse(id obj);  // определена ниже
 #import <unistd.h>
 #import <fcntl.h>
 #import <execinfo.h>
+#import <sys/ucontext.h>
 #import <mach-o/dyld.h>
 static int gCrashFd = -1;
 static void SMUCrashHandler(int sig, siginfo_t *info, void *uctx) {
@@ -29,6 +30,21 @@ static void SMUCrashHandler(int sig, siginfo_t *info, void *uctx) {
     for (int i = 0; i < cnt; i++) {
         n = snprintf(b, sizeof b, "  #%d 0x%lx (static 0x%lx)\n", i, (unsigned long)bt[i], (unsigned long)((intptr_t)bt[i] - sl));
         if (gCrashFd >= 0) write(gCrashFd, b, n);
+    }
+    /* r121: ищем в стеке упавшего потока строку "load object mesh ..." (буфер sprintf в кадре CObject-загрузчика) */
+    if (uctx) {
+        ucontext_t *uc = (ucontext_t *)uctx;
+        const char *p0 = (const char *)(uintptr_t)uc->uc_mcontext->__ss.__sp;
+        int found = 0;
+        for (size_t off = 0; off < 0x2000 && found < 3; off++) {
+            const char *q = p0 + off;
+            if (q[0] == 'l' && memcmp(q, "load object mesh", 16) == 0) {
+                char o[300]; int m = snprintf(o, sizeof o, "MESH(stack+0x%zx): %.200s", off, q);
+                if (m > 0 && gCrashFd >= 0) { write(gCrashFd, o, m); write(gCrashFd, "\n", 1); }
+                found++;
+            }
+        }
+        if (!found && gCrashFd >= 0) { const char *nf = "MESH: not found in stack\n"; write(gCrashFd, nf, strlen(nf)); }
     }
     if (gCrashFd >= 0) fsync(gCrashFd);
     signal(sig, SIG_DFL); raise(sig);
