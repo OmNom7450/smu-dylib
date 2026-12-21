@@ -1829,6 +1829,49 @@ static int smu_bar_sprintf(char *buf, const char *fmt, ...) {
 }
 SMU_INTERPOSE_BAR(smu_bar_sprintf, sprintf);
 
+/* r122 ДИАГНОСТИКА: ищем имена моделей 2099 в контейнерах data_final (имена в QM-контейнере лежат открытым текстом).
+   Результат в smu_mock.log строками "SCAN ...". Работает в фоне через 10 секунд после старта, один раз. */
+static void SMUScanDataFinal(void) {
+    @autoreleasepool {
+        NSString *dir = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"data_final"];
+        NSArray *fs = [[[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL] sortedArrayUsingSelector:@selector(compare:)];
+        const char *needles[] = { "2099_outside_02.bdae", "2099_outside_01.bdae", "2099_platform_20_01.bdae", "nyc2099_nbi_7010_d2.lv", "venom_world_spiderman_transition_out_portal.bdae" };
+        const int NN = 5;
+        SMULog(@"SCAN: старт, файлов %lu", (unsigned long)fs.count);
+        const size_t CH = 4u << 20, OV = 64;
+        char *buf = (char *)malloc(CH + OV);
+        for (NSString *fn in fs) {
+            if (![fn hasPrefix:@"file"] || ![fn hasSuffix:@".dat"]) continue;
+            FILE *fp = fopen([[dir stringByAppendingPathComponent:fn] fileSystemRepresentation], "rb");
+            if (!fp) continue;
+            int hits[5] = {0,0,0,0,0}; long first[5] = {-1,-1,-1,-1,-1};
+            size_t keep = 0; long base = 0;
+            for (;;) {
+                size_t r = fread(buf + keep, 1, CH, fp);
+                if (r == 0) break;
+                size_t tot = keep + r;
+                for (int k = 0; k < NN; k++) {
+                    size_t nl = strlen(needles[k]);
+                    for (size_t i = 0; i + nl <= tot; i++) {
+                        if (buf[i] == needles[k][0] && memcmp(buf + i, needles[k], nl) == 0) { if (!hits[k]) first[k] = base + (long)i; hits[k]++; }
+                    }
+                }
+                keep = tot > OV ? OV : tot;
+                memmove(buf, buf + tot - keep, keep);
+                base += (long)(tot - keep);
+            }
+            fclose(fp);
+            if (hits[0] || hits[1] || hits[2] || hits[3] || hits[4])
+                SMULog(@"SCAN %@: outside_02=%d(@%ld) outside_01=%d platform_20_01=%d level_d2=%d venom_portal=%d", fn, hits[0], first[0], hits[1], hits[2], hits[3], hits[4]);
+        }
+        free(buf);
+        SMULog(@"SCAN: готово");
+    }
+}
+__attribute__((constructor)) static void SMUScanStart(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ SMUScanDataFinal(); });
+}
+
 static void SMUEventsDiag(const char *tag) {
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     void *(*getEm)(void) = (void *(*)(void))(0x1003d6de0 + slide);
