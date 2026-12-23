@@ -1839,12 +1839,12 @@ static void SMUScanDataFinal(void) {
         /* r126: считаем имена *.bdae в каждом файле (проверка, что имена хранятся открытым текстом) и выводим имена, содержащие "2099"/"VenomWorld" */
         const size_t CH = 4u << 20, OV = 128;
         char *buf = (char *)malloc(CH + OV);
-        NSMutableSet *seen = [NSMutableSet set];
+        NSMutableSet *seen = [NSMutableSet set]; NSMutableString *allList = [NSMutableString string];
         for (NSString *fn in fs) {
             if (![fn hasPrefix:@"file"] || ![fn hasSuffix:@".dat"]) continue;
             FILE *fp = fopen([[dir stringByAppendingPathComponent:fn] fileSystemRepresentation], "rb");
             if (!fp) continue;
-            int nb = 0, n2099 = 0, nvw = 0; size_t keep = 0; long base = 0;
+            int nb = 0, n2099 = 0, nvw = 0; size_t keep = 0; long base = 0; NSMutableSet *perFile = [NSMutableSet set];
             NSMutableArray *ex = [NSMutableArray array];
             for (;;) {
                 size_t r = fread(buf + keep, 1, CH, fp);
@@ -1857,6 +1857,7 @@ static void SMUScanDataFinal(void) {
                         if (e > tot || i < OV / 4 && st == 0) continue;
                         nb++;
                         char nm[130]; size_t ln = e - st + 0; if (ln > 120) ln = 120; memcpy(nm, buf + st, ln); nm[ln] = 0;
+                        { NSString *kk = [NSString stringWithUTF8String:nm]; if (kk && ![perFile containsObject:kk]) { [perFile addObject:kk]; [allList appendFormat:@"%@\t%@\n", fn, kk]; } }
                         if (strstr(nm, "2099")) { n2099++; NSString *k = [NSString stringWithUTF8String:nm]; if (k && ![seen containsObject:k] && seen.count < 80) { [seen addObject:k]; [ex addObject:k]; } }
                         else if (strstr(nm, "VenomWorld")) nvw++;
                     }
@@ -1869,6 +1870,12 @@ static void SMUScanDataFinal(void) {
             if (nb) SMULog(@"SCAN %@: bdae=%d с \"2099\"=%d VenomWorld=%d %@", fn, nb, n2099, nvw, ex.count ? [ex componentsJoinedByString:@","] : @"");
         }
         free(buf);
+        { /* r127: полный список имён .bdae по архивам -> Documents/smu_bdae_list.txt */
+            NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+            NSString *lp = [docs stringByAppendingPathComponent:@"smu_bdae_list.txt"];
+            BOOL okw = [allList writeToFile:lp atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+            SMULog(@"SCAN: список моделей записан в %@ (%lu байт, ok=%d)", lp, (unsigned long)allList.length, okw);
+        }
         SMULog(@"SCAN: готово");
     }
 }
