@@ -1701,11 +1701,19 @@ static BOOL SMUSpecialLeagueOK(void) {
     if (bk != lastB || live != lastL) { lastB = bk; lastL = live; SMULog(@"   -> лига для особой акции: в игре=%ld (-1 = не прочитана), в копии профиля=%ld, нужно >= 2", (long)live, (long)bk); }
     return MAX(bk, live) >= 2;
 }
+// r128: 2099 пока отключена (визуально не готова). Включается "enable_2099": true в smu_mock.json; код 2099 не тронут.
+static NSArray *SMUSpecialOrder(NSArray *ord) {
+    id e = SMUConfig()[@"enable_2099"];
+    if ([e isKindOfClass:[NSNumber class]] && [e boolValue]) return ord;
+    NSMutableArray *r = [NSMutableArray array];
+    for (id c in ord) if ([c isKindOfClass:[NSString class]] && [c isEqualToString:@"symbiote"]) [r addObject:c];
+    return r;
+}
 static NSDictionary *SMUSpecialInfo(void) {
     NSData *ed = SMULoadResource(@"events.json");
     id ev = ed ? [NSJSONSerialization JSONObjectWithData:ed options:0 error:nil] : nil;
     NSDictionary *sp = [ev isKindOfClass:[NSDictionary class]] && [ev[@"Special"] isKindOfClass:[NSDictionary class]] ? ev[@"Special"] : nil;
-    NSArray *ord = [sp[@"Order"] isKindOfClass:[NSArray class]] ? sp[@"Order"] : nil;
+    NSArray *ord = [sp[@"Order"] isKindOfClass:[NSArray class]] ? SMUSpecialOrder(sp[@"Order"]) : nil;
     if (!ord.count) return nil;
     NSDateFormatter *d2 = [NSDateFormatter new]; d2.dateFormat = @"yyyy-MM-dd"; d2.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0]; d2.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
     NSDate *epd = [d2 dateFromString:sp[@"Epoch"] ?: @"2026-10-19"];
@@ -2785,7 +2793,7 @@ static SMUResponse *SMUStubResponse(BOOL withProfile) {
                         NSMutableDictionary *evAll = [NSMutableDictionary dictionaryWithObject:gev forKey:@"Regular"];
                         {   // ОСОБАЯ АКЦИЯ (events.json -> Special): многодневная, глава меняется каждые PeriodDays суток по кругу Order; отдельная кнопка «Особая акция».
                             NSDictionary *sp = [ev[@"Special"] isKindOfClass:[NSDictionary class]] ? ev[@"Special"] : nil;
-                            NSArray *ord = [sp[@"Order"] isKindOfClass:[NSArray class]] ? sp[@"Order"] : nil;
+                            NSArray *ord = [sp[@"Order"] isKindOfClass:[NSArray class]] ? SMUSpecialOrder(sp[@"Order"]) : nil;
                             NSInteger spLeague = SMUSpecialLeagueOK() ? 2 : 0;
                             if (sp && ord.count && ![sp[@"Disabled"] boolValue] && spLeague < 2) SMULog(@"   -> особая акция не выдана: лига < 2 (см. строку «лига для особой акции»)");
                             if (sp && ord.count && ![sp[@"Disabled"] boolValue] && spLeague >= 2) {   // особая акция = тип SocialMap (4): события этого типа игра кладёт в отдельную карту (+0xa8), из неё берётся слот кнопки «Особая акция» (0x1003649e0)
